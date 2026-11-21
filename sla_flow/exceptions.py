@@ -1,8 +1,13 @@
-class SLAFlowError(Exception):
-    def __init__(self, message: str, line: int, column: int):
+class SLAFlowException(Exception):
+    pass
+
+
+class SLAFlowError(SLAFlowException):
+    def __init__(self, message: str, line: int, column: int) -> None:
         self.message = message
         self.line = line
         self.column = column
+        super().__init__(f"Line {line}, column {column}: {message}")
 
     def __str__(self) -> str:
         """
@@ -25,9 +30,10 @@ class SLASemanticError(SLAFlowError):
     pass
 
 
-class SLAErrorCollection(Exception):
-    def __init__(self, errors: list[SLAFlowError]):
+class SLAErrorCollection(SLAFlowException):
+    def __init__(self, errors: list[SLAFlowError]) -> None:
         self.errors = errors
+        super().__init__("\n".join(str(err) for err in errors))
 
     def __str__(self) -> str:
         """

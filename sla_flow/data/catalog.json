@@ -1,0 +1,136 @@
+{
+  "providers": {
+    "aws": {
+      "api-gateway-http": {
+        "category": "gateway",
+        "icon": "aws-api-gateway",
+        "monthly_base_cost": 0.0,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 1.0,
+        "base_latency_p50": 15,
+        "base_latency_p95": 30,
+        "specs": "Managed HTTP API"
+      },
+      "ec2-t3.small": {
+        "category": "compute",
+        "icon": "aws-ec2",
+        "monthly_base_cost": 15.18,
+        "storage_cost_per_gb": 0.08,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 8,
+        "base_latency_p95": 20,
+        "specs": "2 vCPU, 2GB RAM"
+      },
+      "ec2-t3.medium": {
+        "category": "compute",
+        "icon": "aws-ec2",
+        "monthly_base_cost": 30.37,
+        "storage_cost_per_gb": 0.08,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 6,
+        "base_latency_p95": 15,
+        "specs": "2 vCPU, 4GB RAM"
+      },
+      "elasticache-redis-cache.t3.micro": {
+        "category": "cache",
+        "icon": "aws-elasticache",
+        "monthly_base_cost": 12.41,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 2,
+        "base_latency_p95": 6,
+        "specs": "2 vCPU, 0.5GB RAM"
+      },
+      "rds-postgres-db.t3.micro": {
+        "category": "database",
+        "icon": "aws-rds",
+        "monthly_base_cost": 13.14,
+        "storage_cost_per_gb": 0.115,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 12,
+        "base_latency_p95": 45,
+        "specs": "2 vCPU, 1GB RAM"
+      },
+      "rds-postgres-db.t3.small": {
+        "category": "database",
+        "icon": "aws-rds",
+        "monthly_base_cost": 26.28,
+        "storage_cost_per_gb": 0.115,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 8,
+        "base_latency_p95": 28,
+        "specs": "2 vCPU, 2GB RAM"
+      },
+      "s3-standard": {
+        "category": "storage",
+        "icon": "aws-s3",
+        "monthly_base_cost": 0.0,
+        "storage_cost_per_gb": 0.023,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 25,
+        "base_latency_p95": 60,
+        "specs": "Object Storage"
+      },
+      "lambda-standard": {
+        "category": "serverless",
+        "icon": "aws-lambda",
+        "monthly_base_cost": 0.0,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.2,
+        "base_latency_p50": 20,
+        "base_latency_p95": 120,
+        "specs": "Serverless Function (512MB)"
+      }
+    },
+    "azure": {
+      "vm-b1s": {
+        "category": "compute",
+        "icon": "azure-vm",
+        "monthly_base_cost": 7.59,
+        "storage_cost_per_gb": 0.05,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 10,
+        "base_latency_p95": 25,
+        "specs": "1 vCPU, 1GB RAM"
+      },
+      "azure-sql-basic": {
+        "category": "database",
+        "icon": "azure-sql",
+        "monthly_base_cost": 4.99,
+        "storage_cost_per_gb": 0.12,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 15,
+        "base_latency_p95": 50,
+        "specs": "5 DTU, Basic Tier"
+      },
+      "azure-blob-standard": {
+        "category": "storage",
+        "icon": "azure-blob",
+        "monthly_base_cost": 0.0,
+        "storage_cost_per_gb": 0.021,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 22,
+        "base_latency_p95": 55,
+        "specs": "Hot Object Storage"
+      }
+    }
+  },
+  "networks": {
+    "vpc-internal": {
+      "latency_ms": 1,
+      "description": "Same-AZ private VPC link"
+    },
+    "aws-backbone": {
+      "latency_ms": 5,
+      "description": "Regional AWS managed backbone"
+    },
+    "public-to-vpc": {
+      "latency_ms": 25,
+      "description": "Public internet ingress to VPC"
+    },
+    "cross-region": {
+      "latency_ms": 75,
+      "description": "Inter-region WAN link"
+    }
+  }
+}

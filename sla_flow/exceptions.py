@@ -46,6 +46,21 @@ class SLAExecutionError(SLAFlowException):
         return self.message
 
 
+class SLACatalogError(SLAFlowException):
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__(message)
+
+    def __str__(self) -> str:
+        """
+        Format the catalog loading or validation error message.
+
+        Returns:
+            str: Catalog error message.
+        """
+        return self.message
+
+
 class SLAErrorCollection(SLAFlowException):
     def __init__(self, errors: list[SLAFlowError]) -> None:
         self.errors = errors

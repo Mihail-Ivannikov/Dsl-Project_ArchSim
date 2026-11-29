@@ -156,9 +156,9 @@ class Parser:
             steps.append(self._parse_step())
             
         if not steps:
-            # We explicitly enforce at least one step in a flow
-            assert self.current_token is not None
-            raise SLASyntaxError("Flow must contain at least one step.", self.current_token.line, self.current_token.column)
+            line = self.current_token.line if self.current_token else start_token.line
+            col = self.current_token.column if self.current_token else start_token.column
+            raise SLASyntaxError("Flow must contain at least one step.", line, col)
             
         self._consume(TokenType.RBRACE, error_message="Expected '}' to close flow block.")
         

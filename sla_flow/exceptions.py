@@ -11,9 +11,10 @@ class SLAFlowError(SLAFlowException):
 
     def __str__(self) -> str:
         """
-        Function formats the error message for output
+        Format the error message with source coordinates.
+
         Returns:
-            str: Formatted error message with line and column
+            str: Formatted error message containing line and column.
         """
         return f"Line {self.line}, column {self.column}: {self.message}"
 
@@ -30,6 +31,21 @@ class SLASemanticError(SLAFlowError):
     pass
 
 
+class SLAExecutionError(SLAFlowException):
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__(message)
+
+    def __str__(self) -> str:
+        """
+        Format the runtime execution error message.
+
+        Returns:
+            str: Execution error message.
+        """
+        return self.message
+
+
 class SLAErrorCollection(SLAFlowException):
     def __init__(self, errors: list[SLAFlowError]) -> None:
         self.errors = errors
@@ -37,8 +53,9 @@ class SLAErrorCollection(SLAFlowException):
 
     def __str__(self) -> str:
         """
-        Function formats multiple accumulated errors
+        Format all accumulated errors separated by newlines.
+
         Returns:
-            str: Formatted string containing all accumulated errors separated by newlines
+            str: Combined string of all accumulated errors.
         """
         return "\n".join(str(err) for err in self.errors)

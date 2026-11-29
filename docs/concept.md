@@ -151,7 +151,3 @@ sla_flow/
 **Weaknesses & Limitations:** 
 The mathematical model is overly simplistic. Real microservices utilize connection pooling, parallel downstream calls, database caching, and network jitter. A static `latency: 10ms` is a fiction in real distributed systems. 
 
-**Defense Strategy (Crucial for your presentation):**
-If a professor asks, *"Why not use Jaeger/OpenTelemetry to measure real latency instead of guessing in a DSL?"*
-Your answer must be: *"SLA-Flow is a **capacity planning and design validation tool**, not a telemetry tool. Telemetry tells you if your code is slow. SLA-Flow tells you if your architecture is fundamentally incapable of being fast before you spend a month writing code. It shifts architectural analysis entirely to the left."*
-

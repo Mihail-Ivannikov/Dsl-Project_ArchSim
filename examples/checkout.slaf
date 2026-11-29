@@ -1,0 +1,20 @@
+// 1. Component Declarations
+component APIGateway { latency: 15ms }
+component Auth { latency: 35ms }
+component OrderService { latency: 40ms }
+component PostgresDB { latency: 10ms }
+
+// 2. Connection Definitions (Network overhead)
+connection APIGateway -> Auth { latency: 10ms }
+connection APIGateway -> OrderService { latency: 12ms }
+connection OrderService -> PostgresDB { latency: 5ms }
+
+// 3. Flow and SLA Definition
+flow CheckoutProcess {
+    contract SLA max 150ms
+
+    // Sequential execution steps
+    step APIGateway -> Auth
+    step APIGateway -> OrderService
+    step OrderService -> PostgresDB
+}

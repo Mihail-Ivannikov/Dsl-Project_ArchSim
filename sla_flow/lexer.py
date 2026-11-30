@@ -5,12 +5,23 @@ from sla_flow.exceptions import SLALexicalError, SLAErrorCollection
 class Lexer:
     KEYWORDS = {
         "component": TokenType.COMPONENT,
+        "node": TokenType.NODE,
         "connection": TokenType.CONNECTION,
         "flow": TokenType.FLOW,
         "contract": TokenType.CONTRACT,
         "step": TokenType.STEP,
         "SLA": TokenType.SLA,
+        "Budget": TokenType.BUDGET,
         "max": TokenType.MAX,
+        "month": TokenType.MONTH,
+    }
+
+    SINGLE_CHAR_TOKENS = {
+        "{": TokenType.LBRACE,
+        "}": TokenType.RBRACE,
+        ":": TokenType.COLON,
+        "$": TokenType.DOLLAR,
+        "/": TokenType.SLASH,
     }
 
     def __init__(self) -> None:
@@ -24,13 +35,16 @@ class Lexer:
 
     def tokenize(self, source: str) -> list[Token]:
         """
-        Function scans source text character by character and emits a list of valid Tokens
+        Scan source text character by character and emit a list of valid Tokens.
+
         Args:
-            source (str): The SLA-Flow DSL source code
+            source (str): The SLA-Flow DSL source code.
+
         Returns:
-            list[Token]: A list of verified Tokens representing the source code
+            list[Token]: A list of verified Tokens representing the source code.
+
         Raises:
-            SLAErrorCollection: Raised if one or more invalid characters are found
+            SLAErrorCollection: If one or more lexical errors are encountered.
         """
         self.source = source
         self.pos = 0
@@ -43,27 +57,28 @@ class Lexer:
         while self.current_char is not None:
             if self.current_char.isspace():
                 self._skip_whitespace()
-            elif self.current_char == '/' and self._peek() == '/':
+            elif self.current_char == "/" and self._peek() == "/":
                 self._skip_comment()
-            elif self.current_char.isalpha() or self.current_char == '_':
+            elif self.current_char == '"':
+                self._scan_string()
+            elif self.current_char.isalpha() or self.current_char == "_":
                 self._scan_identifier()
             elif self.current_char.isdigit():
                 self._scan_number()
-            elif self.current_char == '{':
-                self.tokens.append(Token(type_=TokenType.LBRACE, lexeme="{", line=self.line, column=self.column))
+            elif self.current_char in self.SINGLE_CHAR_TOKENS:
+                token_type = self.SINGLE_CHAR_TOKENS[self.current_char]
+                self.tokens.append(
+                    Token(type_=token_type, lexeme=self.current_char, line=self.line, column=self.column)
+                )
                 self._advance()
-            elif self.current_char == '}':
-                self.tokens.append(Token(type_=TokenType.RBRACE, lexeme="}", line=self.line, column=self.column))
-                self._advance()
-            elif self.current_char == ':':
-                self.tokens.append(Token(type_=TokenType.COLON, lexeme=":", line=self.line, column=self.column))
-                self._advance()
-            elif self.current_char == '-' and self._peek() == '>':
+            elif self.current_char == "-" and self._peek() == ">":
                 self.tokens.append(Token(type_=TokenType.ARROW, lexeme="->", line=self.line, column=self.column))
                 self._advance()
                 self._advance()
             else:
-                self.errors.append(SLALexicalError(f"Unexpected character '{self.current_char}'", self.line, self.column))
+                self.errors.append(
+                    SLALexicalError(f"Unexpected character '{self.current_char}'", self.line, self.column)
+                )
                 self._advance()
 
         self.tokens.append(Token(type_=TokenType.EOF, lexeme="", line=self.line, column=self.column))
@@ -75,12 +90,12 @@ class Lexer:
 
     def _advance(self) -> None:
         """
-        Function advances the internal pointer to the next character and updates line and column tracking
+        Advance the internal pointer to the next character and update line and column tracking.
         """
-        if self.current_char == '\n':
+        if self.current_char == "\n":
             self.line += 1
             self.column = 0
-            
+
         self.pos += 1
         self.column += 1
 
@@ -91,9 +106,10 @@ class Lexer:
 
     def _peek(self) -> str | None:
         """
-        Function returns the next character in the source without consuming it
+        Return the next character in the source without consuming it.
+
         Returns:
-            str | None: The next character, or None if at end of file
+            str | None: The next character, or None if at end of file.
         """
         peek_pos = self.pos + 1
         if peek_pos >= len(self.source):
@@ -102,44 +118,72 @@ class Lexer:
 
     def _skip_whitespace(self) -> None:
         """
-        Function advances past all consecutive whitespace characters
+        Advance past all consecutive whitespace characters.
         """
         while self.current_char is not None and self.current_char.isspace():
             self._advance()
 
     def _skip_comment(self) -> None:
         """
-        Function advances past a double-slash comment until a newline or EOF is reached
+        Advance past a double-slash comment until a newline or EOF is reached.
         """
-        while self.current_char is not None and self.current_char != '\n':
+        while self.current_char is not None and self.current_char != "\n":
             self._advance()
+
+    def _scan_string(self) -> None:
+        """
+        Consume a double-quoted string literal and emit a STRING token, or record an unterminated error.
+        """
+        start_line = self.line
+        start_column = self.column
+        self._advance()
+
+        chars: list[str] = []
+        while self.current_char is not None and self.current_char not in ('"', "\n", "\r"):
+            chars.append(self.current_char)
+            self._advance()
+
+        if self.current_char == '"':
+            self._advance()
+            self.tokens.append(
+                Token(type_=TokenType.STRING, lexeme="".join(chars), line=start_line, column=start_column)
+            )
+        else:
+            self.errors.append(SLALexicalError("Unterminated string literal.", start_line, start_column))
 
     def _scan_identifier(self) -> None:
         """
-        Function consumes alphanumeric characters and underscores, resolving them to a Keyword or Identifier
+        Consume alphanumeric characters and underscores, resolving them to a Keyword or Identifier.
         """
         start_column = self.column
-        result = []
-        
-        while self.current_char is not None and (self.current_char.isalnum() or self.current_char == '_'):
+        result: list[str] = []
+
+        while self.current_char is not None and (self.current_char.isalnum() or self.current_char == "_"):
             result.append(self.current_char)
             self._advance()
-            
+
         lexeme = "".join(result)
         token_type = self.KEYWORDS.get(lexeme, TokenType.IDENTIFIER)
-        
+
         self.tokens.append(Token(type_=token_type, lexeme=lexeme, line=self.line, column=start_column))
 
     def _scan_number(self) -> None:
         """
-        Function consumes consecutive digits and emits a NUMBER token
+        Consume integer or decimal numeric literals and emit a NUMBER token, rejecting malformed dots.
         """
         start_column = self.column
-        result = []
-        
-        while self.current_char is not None and self.current_char.isdigit():
+        result: list[str] = []
+        dot_count = 0
+
+        while self.current_char is not None and (self.current_char.isdigit() or self.current_char == "."):
+            if self.current_char == ".":
+                dot_count += 1
             result.append(self.current_char)
             self._advance()
-            
+
         lexeme = "".join(result)
+        if dot_count > 1 or lexeme.endswith("."):
+            self.errors.append(SLALexicalError(f"Invalid numeric literal '{lexeme}'.", self.line, start_column))
+            return
+
         self.tokens.append(Token(type_=TokenType.NUMBER, lexeme=lexeme, line=self.line, column=start_column))

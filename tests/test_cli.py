@@ -191,7 +191,7 @@ def test_cli_analyze_zero_flows(tmp_path: Path, capsys: pytest.CaptureFixture[st
 @pytest.mark.parametrize(
     "bad_source, expected_prefix",
     [
-        ("component Web $ { latency: 10ms }", "[LEXICAL ERROR]"),
+        ("component Web # { latency: 10ms }", "[LEXICAL ERROR]"),
         ("component Web { banana: 10ms }", "[SYNTAX ERROR]"),
         ("connection Ghost -> DB { latency: 5ms }", "[SEMANTIC ERROR]"),
     ]

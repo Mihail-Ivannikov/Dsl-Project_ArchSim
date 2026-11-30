@@ -1,10 +1,14 @@
+import json
 import subprocess
 import sys
+from decimal import Decimal
 from pathlib import Path
 import pytest
 from sla_flow.cli import ExitCode, ReportFormatter, main
-from sla_flow.engine import ExecutionResult, TraceItem, TraceItemType
+from sla_flow.cost_engine import CostBreakdownItem, CostResult
+from sla_flow.engine import ExecutionResult, Percentile, TraceItem, TraceItemType
 from sla_flow.exceptions import (
+    SLACatalogError,
     SLAErrorCollection,
     SLAExecutionError,
     SLAFlowException,
@@ -52,6 +56,46 @@ flow SlowRead {
 }
 """
 
+ECOMMERCE_CLOUD_SOURCE = """
+node APIGateway {
+    provider: "aws"
+    service:  "api-gateway-http"
+}
+node BackendService {
+    provider: "aws"
+    service:  "ec2-t3.small"
+    runtime:  "docker-nestjs"
+}
+node Cache {
+    provider: "aws"
+    service:  "elasticache-redis-cache.t3.micro"
+}
+node MainDB {
+    provider: "aws"
+    service:  "rds-postgres-db.t3.micro"
+    storage:  50GB
+}
+node MediaStorage {
+    provider: "aws"
+    service:  "s3-standard"
+    storage:  200GB
+}
+
+connection APIGateway -> BackendService   { network: "public-to-vpc" }
+connection BackendService -> Cache        { network: "vpc-internal" }
+connection BackendService -> MainDB       { network: "vpc-internal" }
+connection BackendService -> MediaStorage { network: "aws-backbone" }
+
+flow CheckoutProcess {
+    contract SLA max 150ms
+    contract Budget max 80$/month
+
+    step APIGateway -> BackendService
+    step BackendService -> Cache
+    step BackendService -> MainDB
+}
+"""
+
 
 def test_pipeline_run_source_all_and_filtered() -> None:
     pipeline = SLAFlowPipeline()
@@ -77,6 +121,22 @@ def test_pipeline_run_file(tmp_path: Path) -> None:
     assert len(results) == 1
     assert results[0].total_latency == 127
     assert results[0].is_sla_met is True
+
+
+def test_pipeline_analyze_source_and_file_bundle(tmp_path: Path) -> None:
+    slaf_file = tmp_path / "ecommerce.slaf"
+    slaf_file.write_text(ECOMMERCE_CLOUD_SOURCE, encoding="utf-8")
+
+    pipeline = SLAFlowPipeline()
+    bundle_p95 = pipeline.analyze_file(slaf_file, percentile=Percentile.P95)
+
+    assert bundle_p95.percentile == Percentile.P95
+    assert bundle_p95.is_compliant is True
+    assert bundle_p95.cost_result.total_monthly_cost == Decimal("51.08")
+    assert bundle_p95.results[0].total_latency == 128
+
+    bundle_p50 = pipeline.analyze_source(ECOMMERCE_CLOUD_SOURCE, percentile=Percentile.P50)
+    assert bundle_p50.results[0].total_latency == 64
 
 
 def test_formatter_pass_and_fail_reports() -> None:
@@ -119,6 +179,46 @@ def test_formatter_pass_and_fail_reports() -> None:
     assert "Bottleneck : A -> B [connection] (100ms)" in fail_output
 
 
+def test_formatter_budget_only_and_dual_contract_and_bom() -> None:
+    formatter = ReportFormatter()
+
+    budget_fail_res = ExecutionResult(
+        flow_name="CostAudit",
+        total_latency=66,
+        max_allowed=None,
+        is_sla_met=None,
+        bottleneck=TraceItem(name="DB", item_type=TraceItemType.COMPONENT, latency=45),
+        trace=[TraceItem(name="DB", item_type=TraceItemType.COMPONENT, latency=66)],
+        total_latency_p50=20,
+        total_latency_p95=66,
+        evaluated_percentile=Percentile.P95,
+        total_monthly_cost=Decimal("95.00"),
+        max_budget=Decimal("80.00"),
+        is_budget_met=False
+    )
+    output = formatter.format_flow_result(budget_fail_res)
+    assert "Status     : N/A (No SLA contract, 66ms p95)" in output
+    assert "Budget     : FAIL ($95.00 / $80.00 max, exceeded by $15.00)" in output
+    assert "Percentile : p95 (p50: 20ms, p95: 66ms)" in output
+
+    item = CostBreakdownItem(
+        node_name="MainDB",
+        provider="aws",
+        service="rds-postgres-db.t3.micro",
+        base_cost=Decimal("13.14"),
+        storage_gb=50,
+        storage_cost=Decimal("5.75"),
+        total_cost=Decimal("18.89"),
+        is_override=False
+    )
+    bom_text = formatter.format_bom(
+        CostResult(total_monthly_cost=Decimal("18.89"), items=[item], most_expensive_node=item)
+    )
+    assert "Bill of Materials (Monthly Cloud Cost)" in bom_text
+    assert "Total Monthly Cost: $18.89/month" in bom_text
+    assert "Top Cost Driver   : MainDB ($18.89/month)" in bom_text
+
+
 def test_formatter_error_prefixes_and_fallback() -> None:
     formatter = ReportFormatter()
 
@@ -126,12 +226,14 @@ def test_formatter_error_prefixes_and_fallback() -> None:
     syn = SLASyntaxError("Missing brace", 2, 3)
     sem = SLASemanticError("Unknown component", 3, 4)
     exe = SLAExecutionError("Flow not found")
+    cat = SLACatalogError("Invalid catalog")
     generic = SLAFlowException("Generic failure")
 
     assert formatter.format_error(lex).startswith("[LEXICAL ERROR]")
     assert formatter.format_error(syn).startswith("[SYNTAX ERROR]")
     assert formatter.format_error(sem).startswith("[SEMANTIC ERROR]")
     assert formatter.format_error(exe).startswith("[EXECUTION ERROR]")
+    assert formatter.format_error(cat).startswith("[CATALOG ERROR]")
     assert formatter.format_error(generic) == "[ERROR] Generic failure"
 
     collection = SLAErrorCollection([lex, sem])
@@ -186,6 +288,88 @@ def test_cli_analyze_zero_flows(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert exit_code == ExitCode.PASS
     assert captured.err == ""
     assert "No flows declared in architecture." in captured.out
+
+    cloud_inventory = tmp_path / "cloud_inventory.slaf"
+    cloud_inventory.write_text('node Web { provider: "aws" service: "ec2-t3.small" }', encoding="utf-8")
+
+    exit_code_cloud = main(["analyze", str(cloud_inventory)])
+    captured_cloud = capsys.readouterr()
+    assert exit_code_cloud == ExitCode.PASS
+    assert "No flows declared in architecture." in captured_cloud.out
+    assert "Total Monthly Cost: $15.18/month" in captured_cloud.out
+
+
+def test_cli_analyze_ecommerce_cloud_and_percentile_flag(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str]
+) -> None:
+    slaf_file = tmp_path / "ecommerce.slaf"
+    slaf_file.write_text(ECOMMERCE_CLOUD_SOURCE, encoding="utf-8")
+
+    exit_p95 = main(["analyze", str(slaf_file)])
+    out_p95 = capsys.readouterr()
+    assert exit_p95 == ExitCode.PASS
+    assert out_p95.err == ""
+    assert "Status     : PASS (128ms / 150ms max)" in out_p95.out
+    assert "Budget     : PASS ($51.08 / $80.00 max)" in out_p95.out
+    assert "Bottleneck : MainDB [component] (45ms)" in out_p95.out
+    assert "Total Monthly Cost: $51.08/month" in out_p95.out
+
+    exit_p50 = main(["analyze", str(slaf_file), "--percentile", "p50"])
+    out_p50 = capsys.readouterr()
+    assert exit_p50 == ExitCode.PASS
+    assert "Status     : PASS (64ms / 150ms max)" in out_p50.out
+    assert "Bottleneck : APIGateway -> BackendService [connection] (25ms)" in out_p50.out
+
+
+def test_cli_budget_violation_exits_with_violation_code(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str]
+) -> None:
+    over_budget = ECOMMERCE_CLOUD_SOURCE.replace("max 80$/month", "max 40$/month")
+    slaf_file = tmp_path / "over_budget.slaf"
+    slaf_file.write_text(over_budget, encoding="utf-8")
+
+    exit_code = main(["analyze", str(slaf_file)])
+    captured = capsys.readouterr()
+
+    assert exit_code == ExitCode.SLA_VIOLATION
+    assert captured.err == ""
+    assert "Status     : PASS (128ms / 150ms max)" in captured.out
+    assert "Budget     : FAIL ($51.08 / $40.00 max, exceeded by $11.08)" in captured.out
+
+
+def test_cli_json_output_format_pass_fail_and_zero_flows(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str]
+) -> None:
+    slaf_file = tmp_path / "ecommerce.slaf"
+    slaf_file.write_text(ECOMMERCE_CLOUD_SOURCE, encoding="utf-8")
+
+    exit_code = main(["analyze", str(slaf_file), "--json"])
+    captured = capsys.readouterr()
+
+    assert exit_code == ExitCode.PASS
+    assert captured.err == ""
+    data = json.loads(captured.out)
+    assert data["percentile"] == "p95"
+    assert data["is_compliant"] is True
+    assert data["cost"]["total_monthly_cost"] == 51.08
+    assert len(data["cost"]["items"]) == 5
+    assert data["flows"][0]["total_latency"] == 128
+    assert data["flows"][0]["bottleneck"]["name"] == "MainDB"
+    assert len(data["graph"]["nodes"]) == 5
+    assert len(data["graph"]["edges"]) == 4
+
+    zero_flow_file = tmp_path / "zero.slaf"
+    zero_flow_file.write_text('node Web { provider: "aws" service: "ec2-t3.small" }', encoding="utf-8")
+    exit_zero = main(["analyze", str(zero_flow_file), "--json"])
+    captured_zero = capsys.readouterr()
+    assert exit_zero == ExitCode.PASS
+    zero_data = json.loads(captured_zero.out)
+    assert zero_data["flows"] == []
+    assert zero_data["is_compliant"] is True
+    assert zero_data["graph"]["nodes"][0]["data"]["is_active_in_flow"] is False
 
 
 @pytest.mark.parametrize(
@@ -247,18 +431,29 @@ def test_cli_file_errors(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
 
 def test_cli_end_to_end_subprocess() -> None:
     project_root = Path(__file__).resolve().parent.parent
-    example_file = project_root / "examples" / "checkout.slaf"
 
-    proc = subprocess.run(
-        [sys.executable, "-m", "sla_flow", "analyze", str(example_file)],
+    proc_v1 = subprocess.run(
+        [sys.executable, "-m", "sla_flow", "analyze", str(project_root / "examples" / "checkout.slaf")],
         cwd=str(project_root),
         capture_output=True,
         text=True,
         check=False
     )
+    assert proc_v1.returncode == ExitCode.PASS
+    assert proc_v1.stderr == ""
+    assert "Flow: CheckoutProcess" in proc_v1.stdout
+    assert "PASS (127ms / 150ms max)" in proc_v1.stdout
+    assert "OrderService [component] (40ms)" in proc_v1.stdout
 
-    assert proc.returncode == ExitCode.PASS
-    assert proc.stderr == ""
-    assert "Flow: CheckoutProcess" in proc.stdout
-    assert "PASS (127ms / 150ms max)" in proc.stdout
-    assert "OrderService [component] (40ms)" in proc.stdout
+    proc_v2 = subprocess.run(
+        [sys.executable, "-m", "sla_flow", "analyze", str(project_root / "examples" / "ecommerce-cloud.slaf")],
+        cwd=str(project_root),
+        capture_output=True,
+        text=True,
+        check=False
+    )
+    assert proc_v2.returncode == ExitCode.PASS
+    assert proc_v2.stderr == ""
+    assert "PASS (128ms / 150ms max)" in proc_v2.stdout
+    assert "Budget     : PASS ($51.08 / $80.00 max)" in proc_v2.stdout
+    assert "Total Monthly Cost: $51.08/month" in proc_v2.stdout

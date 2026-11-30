@@ -1,0 +1,44 @@
+// 1. Cloud Infrastructure & Compute Nodes
+node APIGateway {
+    provider: "aws"
+    service:  "api-gateway-http"
+}
+
+node BackendService {
+    provider: "aws"
+    service:  "ec2-t3.small"
+    runtime:  "docker-nestjs"
+}
+
+node Cache {
+    provider: "aws"
+    service:  "elasticache-redis-cache.t3.micro"
+}
+
+node MainDB {
+    provider: "aws"
+    service:  "rds-postgres-db.t3.micro"
+    storage:  50GB
+}
+
+node MediaStorage {
+    provider: "aws"
+    service:  "s3-standard"
+    storage:  200GB
+}
+
+// 2. Network Boundaries & Topology
+connection APIGateway -> BackendService   { network: "public-to-vpc" }
+connection BackendService -> Cache        { network: "vpc-internal" }
+connection BackendService -> MainDB       { network: "vpc-internal" }
+connection BackendService -> MediaStorage { network: "aws-backbone" }
+
+// 3. Execution Flow with Dual Contracts (Latency + Budget)
+flow CheckoutProcess {
+    contract SLA max 150ms
+    contract Budget max 80$/month
+
+    step APIGateway -> BackendService
+    step BackendService -> Cache
+    step BackendService -> MainDB
+}

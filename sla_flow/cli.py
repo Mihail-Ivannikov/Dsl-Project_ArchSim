@@ -1,9 +1,14 @@
 import argparse
+import json
 import sys
+from decimal import Decimal, ROUND_HALF_UP
 from enum import IntEnum
 from pathlib import Path
-from sla_flow.engine import ExecutionResult
+from typing import Any
+from sla_flow.cost_engine import CostBreakdownItem, CostResult
+from sla_flow.engine import ExecutionResult, Percentile
 from sla_flow.exceptions import (
+    SLACatalogError,
     SLAErrorCollection,
     SLAExecutionError,
     SLAFlowException,
@@ -11,7 +16,8 @@ from sla_flow.exceptions import (
     SLASemanticError,
     SLASyntaxError
 )
-from sla_flow.pipeline import SLAFlowPipeline
+from sla_flow.graph import GraphSerializer
+from sla_flow.pipeline import AnalysisBundle, SLAFlowPipeline
 
 
 class ExitCode(IntEnum):
@@ -21,11 +27,14 @@ class ExitCode(IntEnum):
 
 
 class ReportFormatter:
+    CENT = Decimal("0.01")
+
     PREFIX_MAP: dict[type[SLAFlowException], str] = {
         SLALexicalError: "[LEXICAL ERROR]",
         SLASyntaxError: "[SYNTAX ERROR]",
         SLASemanticError: "[SEMANTIC ERROR]",
         SLAExecutionError: "[EXECUTION ERROR]",
+        SLACatalogError: "[CATALOG ERROR]",
     }
 
     def format_flow_result(self, result: ExecutionResult) -> str:
@@ -40,29 +49,56 @@ class ReportFormatter:
         """
         divider = "=" * 60
 
-        if result.is_sla_met:
-            status_line = f"Status     : PASS ({result.total_latency}ms / {result.max_allowed}ms max)"
+        if result.max_allowed is not None:
+            if result.is_sla_met:
+                status_line = f"Status     : PASS ({result.total_latency}ms / {result.max_allowed}ms max)"
+            else:
+                exceeded = result.total_latency - result.max_allowed
+                status_line = (
+                    f"Status     : FAIL ({result.total_latency}ms / {result.max_allowed}ms max, "
+                    f"exceeded by {exceeded}ms)"
+                )
         else:
-            exceeded = result.total_latency - result.max_allowed
             status_line = (
-                f"Status     : FAIL ({result.total_latency}ms / {result.max_allowed}ms max, "
-                f"exceeded by {exceeded}ms)"
+                f"Status     : N/A (No SLA contract, {result.total_latency}ms "
+                f"{result.evaluated_percentile.value})"
             )
-
-        bottleneck_line = (
-            f"Bottleneck : {result.bottleneck.name} "
-            f"[{result.bottleneck.item_type.value}] ({result.bottleneck.latency}ms)"
-        )
 
         lines = [
             divider,
             f"Flow: {result.flow_name}",
             divider,
             status_line,
+        ]
+
+        if result.max_budget is not None:
+            budget_cap = result.max_budget.quantize(self.CENT, rounding=ROUND_HALF_UP)
+            if result.is_budget_met:
+                lines.append(f"Budget     : PASS (${result.total_monthly_cost:.2f} / ${budget_cap:.2f} max)")
+            else:
+                exceeded_cost = (result.total_monthly_cost - budget_cap).quantize(
+                    self.CENT, rounding=ROUND_HALF_UP
+                )
+                lines.append(
+                    f"Budget     : FAIL (${result.total_monthly_cost:.2f} / ${budget_cap:.2f} max, "
+                    f"exceeded by ${exceeded_cost:.2f})"
+                )
+
+        if result.total_latency_p50 > 0 or result.total_latency_p95 > 0:
+            lines.append(
+                f"Percentile : {result.evaluated_percentile.value} "
+                f"(p50: {result.total_latency_p50}ms, p95: {result.total_latency_p95}ms)"
+            )
+
+        bottleneck_line = (
+            f"Bottleneck : {result.bottleneck.name} "
+            f"[{result.bottleneck.item_type.value}] ({result.bottleneck.latency}ms)"
+        )
+        lines.extend([
             bottleneck_line,
             "",
-            "Execution Trace:"
-        ]
+            "Execution Trace:",
+        ])
 
         max_name_len = max((len(item.name) for item in result.trace), default=1)
         max_lat_width = len(str(max((item.latency for item in result.trace), default=0)))
@@ -79,20 +115,206 @@ class ReportFormatter:
 
         return "\n".join(lines)
 
-    def format_report(self, results: list[ExecutionResult]) -> str:
+    def format_bom(self, cost_result: CostResult) -> str:
         """
-        Format a list of flow execution results into a complete terminal report.
+        Format the architecture-wide Cloud Bill of Materials (BOM) into an ASCII table.
+
+        Args:
+            cost_result (CostResult): Computed monthly cost summary and itemized breakdown.
+
+        Returns:
+            str: Formatted multi-line BOM table and cost summary.
+        """
+        divider = "=" * 60
+        lines = [
+            divider,
+            "Bill of Materials (Monthly Cloud Cost)",
+            divider,
+        ]
+
+        if not cost_result.items:
+            lines.append("No nodes or components declared.")
+            return "\n".join(lines)
+
+        headers = ("Node", "Provider", "Service", "Storage", "Base", "Storage Cost", "Total/mo")
+        rows = [
+            (
+                item.node_name,
+                item.provider,
+                item.service,
+                f"{item.storage_gb}GB",
+                f"${item.base_cost:.2f}",
+                f"${item.storage_cost:.2f}",
+                f"${item.total_cost:.2f}",
+            )
+            for item in cost_result.items
+        ]
+
+        widths = [
+            max(len(headers[col]), max(len(row[col]) for row in rows))
+            for col in range(len(headers))
+        ]
+
+        header_line = (
+            f"{headers[0]:<{widths[0]}}  "
+            f"{headers[1]:<{widths[1]}}  "
+            f"{headers[2]:<{widths[2]}}  "
+            f"{headers[3]:>{widths[3]}}  "
+            f"{headers[4]:>{widths[4]}}  "
+            f"{headers[5]:>{widths[5]}}  "
+            f"{headers[6]:>{widths[6]}}"
+        )
+        lines.append(header_line)
+        lines.append("-" * len(header_line))
+
+        for row in rows:
+            lines.append(
+                f"{row[0]:<{widths[0]}}  "
+                f"{row[1]:<{widths[1]}}  "
+                f"{row[2]:<{widths[2]}}  "
+                f"{row[3]:>{widths[3]}}  "
+                f"{row[4]:>{widths[4]}}  "
+                f"{row[5]:>{widths[5]}}  "
+                f"{row[6]:>{widths[6]}}"
+            )
+
+        lines.append("-" * len(header_line))
+        lines.append(f"Total Monthly Cost: ${cost_result.total_monthly_cost:.2f}/month")
+        if cost_result.most_expensive_node is not None:
+            top = cost_result.most_expensive_node
+            lines.append(f"Top Cost Driver   : {top.node_name} (${top.total_cost:.2f}/month)")
+
+        return "\n".join(lines)
+
+    def format_report(
+        self,
+        results: list[ExecutionResult],
+        cost_result: CostResult | None = None,
+        include_bom: bool = False
+    ) -> str:
+        """
+        Format flow execution results and optional BOM summary into a complete terminal report.
 
         Args:
             results (list[ExecutionResult]): List of evaluated flow results.
+            cost_result (CostResult | None): Optional architecture cost breakdown.
+            include_bom (bool): Whether to append the BOM table when items exist.
 
         Returns:
             str: Complete formatted report or an empty-architecture notice.
         """
         if not results:
-            return "No flows declared in architecture."
+            base = "No flows declared in architecture."
+            if include_bom and cost_result is not None and cost_result.items:
+                return f"{base}\n\n{self.format_bom(cost_result)}"
+            return base
 
-        return "\n\n".join(self.format_flow_result(result) for result in results)
+        blocks = [self.format_flow_result(result) for result in results]
+        if include_bom and cost_result is not None and cost_result.items:
+            blocks.append(self.format_bom(cost_result))
+
+        return "\n\n".join(blocks)
+
+    def format_json_report(self, bundle: AnalysisBundle, graph_payload: dict[str, Any]) -> str:
+        """
+        Serialize a complete AnalysisBundle and React Flow graph topology into formatted JSON.
+
+        Args:
+            bundle (AnalysisBundle): Evaluated analysis results and cost summary.
+            graph_payload (dict[str, Any]): Serialized React Flow nodes and edges.
+
+        Returns:
+            str: Pretty-printed JSON string.
+        """
+        payload = {
+            "percentile": bundle.percentile.value,
+            "is_compliant": bundle.is_compliant,
+            "cost": self._serialize_cost_result(bundle.cost_result),
+            "flows": [self._serialize_execution_result(result) for result in bundle.results],
+            "graph": graph_payload,
+        }
+        return json.dumps(payload, indent=2)
+
+    @staticmethod
+    def _serialize_cost_item(item: CostBreakdownItem) -> dict[str, Any]:
+        """
+        Convert a CostBreakdownItem into a JSON-serializable dictionary.
+
+        Args:
+            item (CostBreakdownItem): BOM line item.
+
+        Returns:
+            dict[str, Any]: Serialized line item with float monetary amounts.
+        """
+        return {
+            "node_name": item.node_name,
+            "provider": item.provider,
+            "service": item.service,
+            "base_cost": float(item.base_cost),
+            "storage_gb": item.storage_gb,
+            "storage_cost": float(item.storage_cost),
+            "total_cost": float(item.total_cost),
+            "is_override": item.is_override,
+        }
+
+    def _serialize_cost_result(self, cost_result: CostResult) -> dict[str, Any]:
+        """
+        Convert a CostResult into a JSON-serializable dictionary.
+
+        Args:
+            cost_result (CostResult): Architecture-wide cost result.
+
+        Returns:
+            dict[str, Any]: Serialized cost summary and BOM items.
+        """
+        most_expensive = (
+            self._serialize_cost_item(cost_result.most_expensive_node)
+            if cost_result.most_expensive_node is not None
+            else None
+        )
+        return {
+            "total_monthly_cost": float(cost_result.total_monthly_cost),
+            "most_expensive_node": most_expensive,
+            "items": [self._serialize_cost_item(item) for item in cost_result.items],
+        }
+
+    @staticmethod
+    def _serialize_execution_result(result: ExecutionResult) -> dict[str, Any]:
+        """
+        Convert an ExecutionResult into a JSON-serializable dictionary.
+
+        Args:
+            result (ExecutionResult): Flow execution result.
+
+        Returns:
+            dict[str, Any]: Serialized flow metrics, compliance flags, bottleneck, and trace.
+        """
+        return {
+            "flow_name": result.flow_name,
+            "total_latency": result.total_latency,
+            "total_latency_p50": result.total_latency_p50,
+            "total_latency_p95": result.total_latency_p95,
+            "evaluated_percentile": result.evaluated_percentile.value,
+            "max_allowed": result.max_allowed,
+            "is_sla_met": result.is_sla_met,
+            "total_monthly_cost": float(result.total_monthly_cost),
+            "max_budget": float(result.max_budget) if result.max_budget is not None else None,
+            "is_budget_met": result.is_budget_met,
+            "is_compliant": result.is_compliant,
+            "bottleneck": {
+                "name": result.bottleneck.name,
+                "item_type": result.bottleneck.item_type.value,
+                "latency": result.bottleneck.latency,
+            },
+            "trace": [
+                {
+                    "name": item.name,
+                    "item_type": item.item_type.value,
+                    "latency": item.latency,
+                }
+                for item in result.trace
+            ],
+        }
 
     def format_error(self, error: SLAFlowException) -> str:
         """
@@ -114,7 +336,8 @@ class ReportFormatter:
         prefix = self.PREFIX_MAP.get(type(error), "[ERROR]")
         return f"{prefix} {error}"
 
-    def format_file_error(self, file_path: Path, error: Exception) -> str:
+    @staticmethod
+    def format_file_error(file_path: Path, error: Exception) -> str:
         """
         Format a file I/O or decoding failure message.
 
@@ -137,7 +360,7 @@ def build_parser() -> argparse.ArgumentParser:
     """
     parser = argparse.ArgumentParser(
         prog="sla-flow",
-        description="Static software architecture modeling and SLA latency analysis tool."
+        description="Static software architecture modeling, latency, and FinOps cost analysis tool."
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -157,6 +380,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional name of a specific flow to evaluate."
     )
+    analyze_parser.add_argument(
+        "-p",
+        "--percentile",
+        choices=[Percentile.P50.value, Percentile.P95.value],
+        default=Percentile.P95.value,
+        help="Latency percentile for SLA evaluation (default: p95)."
+    )
+    analyze_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON including BOM and graph topology."
+    )
 
     return parser
 
@@ -164,21 +399,26 @@ def build_parser() -> argparse.ArgumentParser:
 def handle_analyze(
     args: argparse.Namespace,
     pipeline: SLAFlowPipeline,
-    formatter: ReportFormatter
+    formatter: ReportFormatter,
+    graph_serializer: GraphSerializer
 ) -> int:
     """
     Execute the 'analyze' subcommand, writing output to stdout or errors to stderr.
 
     Args:
-        args (argparse.Namespace): Parsed CLI arguments containing 'file' and 'flow'.
+        args (argparse.Namespace): Parsed CLI arguments.
         pipeline (SLAFlowPipeline): Orchestrator instance for running the analysis.
-        formatter (ReportFormatter): Formatter instance for terminal output.
+        formatter (ReportFormatter): Formatter instance for terminal or JSON output.
+        graph_serializer (GraphSerializer): Serializer for React Flow graph output.
 
     Returns:
         int: Process exit code matching ExitCode contract (0, 1, or 2).
     """
+    percentile = Percentile(getattr(args, "percentile", Percentile.P95.value))
+    use_json = bool(getattr(args, "json", False))
+
     try:
-        results = pipeline.run_file(args.file, flow_name=args.flow)
+        bundle = pipeline.analyze_file(args.file, flow_name=args.flow, percentile=percentile)
     except SLAFlowException as err:
         print(formatter.format_error(err), file=sys.stderr)
         return int(ExitCode.ERROR)
@@ -186,9 +426,26 @@ def handle_analyze(
         print(formatter.format_file_error(args.file, err), file=sys.stderr)
         return int(ExitCode.ERROR)
 
-    print(formatter.format_report(results), file=sys.stdout)
+    if use_json:
+        active_result = bundle.results[0] if bundle.results else None
+        graph_payload = graph_serializer.serialize(
+            ast=bundle.ast,
+            cost_result=bundle.cost_result,
+            active_result=active_result
+        )
+        print(formatter.format_json_report(bundle, graph_payload), file=sys.stdout)
+    else:
+        include_bom = bool(bundle.ast.nodes) or bundle.cost_result.total_monthly_cost > Decimal("0.00")
+        print(
+            formatter.format_report(
+                bundle.results,
+                cost_result=bundle.cost_result,
+                include_bom=include_bom
+            ),
+            file=sys.stdout
+        )
 
-    if not results or all(result.is_sla_met for result in results):
+    if not bundle.results or bundle.is_compliant:
         return int(ExitCode.PASS)
 
     return int(ExitCode.SLA_VIOLATION)
@@ -202,13 +459,14 @@ def main(argv: list[str] | None = None) -> int:
         argv (list[str] | None): Optional list of CLI arguments; defaults to sys.argv[1:].
 
     Returns:
-        int: Exit code (0 = pass, 1 = SLA violation, 2 = error).
+        int: Exit code (0 = pass, 1 = contract violation, 2 = error).
     """
     parser = build_parser()
     args = parser.parse_args(argv)
 
     pipeline = SLAFlowPipeline()
     formatter = ReportFormatter()
+    graph_serializer = GraphSerializer(catalog=pipeline.catalog)
 
     command_handlers = {
         "analyze": handle_analyze,
@@ -219,4 +477,4 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ERROR] Unknown command '{args.command}'.", file=sys.stderr)
         return int(ExitCode.ERROR)
 
-    return handler(args, pipeline, formatter)
+    return handler(args, pipeline, formatter, graph_serializer)

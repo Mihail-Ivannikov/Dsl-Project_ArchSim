@@ -1,18 +1,61 @@
 import pytest
 from dataclasses import FrozenInstanceError
-from sla_flow.lexer import Lexer
-from sla_flow.parser import Parser
-from sla_flow.semantic import SemanticAnalyzer
-from sla_flow.engine import ExecutionEngine, TraceItem, TraceItemType
+from decimal import Decimal
 from sla_flow.ast_nodes import (
     ArchitectureNode,
     ComponentDefNode,
     ConnectionDefNode,
-    FlowDefNode,
     ContractNode,
+    FlowDefNode,
+    NodeDefNode,
     StepNode
 )
+from sla_flow.engine import ExecutionEngine, Percentile, TraceItem, TraceItemType
 from sla_flow.exceptions import SLAExecutionError, SLAFlowException
+from sla_flow.lexer import Lexer
+from sla_flow.parser import Parser
+from sla_flow.semantic import SemanticAnalyzer
+
+
+ECOMMERCE_CLOUD_SOURCE = """
+node APIGateway {
+    provider: "aws"
+    service:  "api-gateway-http"
+}
+node BackendService {
+    provider: "aws"
+    service:  "ec2-t3.small"
+    runtime:  "docker-nestjs"
+}
+node Cache {
+    provider: "aws"
+    service:  "elasticache-redis-cache.t3.micro"
+}
+node MainDB {
+    provider: "aws"
+    service:  "rds-postgres-db.t3.micro"
+    storage:  50GB
+}
+node MediaStorage {
+    provider: "aws"
+    service:  "s3-standard"
+    storage:  200GB
+}
+
+connection APIGateway -> BackendService   { network: "public-to-vpc" }
+connection BackendService -> Cache        { network: "vpc-internal" }
+connection BackendService -> MainDB       { network: "vpc-internal" }
+connection BackendService -> MediaStorage { network: "aws-backbone" }
+
+flow CheckoutProcess {
+    contract SLA max 150ms
+    contract Budget max 80$/month
+
+    step APIGateway -> BackendService
+    step BackendService -> Cache
+    step BackendService -> MainDB
+}
+"""
 
 
 @pytest.fixture
@@ -290,3 +333,177 @@ def test_engine_reentrancy(engine: ExecutionEngine) -> None:
 
     with pytest.raises(SLAExecutionError):
         engine.evaluate(ast2, "FlowOne")
+
+
+def test_engine_v2_ecommerce_cloud_p95_and_p50(engine: ExecutionEngine) -> None:
+    ast = compile_source(ECOMMERCE_CLOUD_SOURCE)
+
+    res_p95 = engine.evaluate(ast, "CheckoutProcess")
+    assert res_p95.evaluated_percentile == Percentile.P95
+    assert res_p95.total_latency_p50 == 64
+    assert res_p95.total_latency_p95 == 128
+    assert res_p95.total_latency == 128
+    assert res_p95.max_allowed == 150
+    assert res_p95.is_sla_met is True
+    assert res_p95.total_monthly_cost == Decimal("51.08")
+    assert res_p95.max_budget == Decimal("80")
+    assert res_p95.is_budget_met is True
+    assert res_p95.is_compliant is True
+    assert len(res_p95.cost_breakdown) == 5
+    assert res_p95.bottleneck == TraceItem(
+        name="MainDB",
+        item_type=TraceItemType.COMPONENT,
+        latency=45
+    )
+
+    res_p50 = engine.evaluate(ast, "CheckoutProcess", percentile=Percentile.P50)
+    assert res_p50.evaluated_percentile == Percentile.P50
+    assert res_p50.total_latency == 64
+    assert res_p50.total_latency_p50 == 64
+    assert res_p50.total_latency_p95 == 128
+    assert res_p50.bottleneck == TraceItem(
+        name="APIGateway -> BackendService",
+        item_type=TraceItemType.CONNECTION,
+        latency=25
+    )
+
+
+def test_engine_v2_overrides_and_uncataloged_defaults(engine: ExecutionEngine) -> None:
+    source = """
+    component Gateway { latency: 5ms }
+    node DiscountedApp {
+        provider: "aws"
+        service:  "ec2-t3.small"
+        cost:     10$/month
+    }
+    node StripeAPI {
+        provider: "saas"
+        service:  "stripe-payments"
+        latency:  45ms
+        cost:     25$/month
+    }
+    node ZeroLatencySaaS {
+        cost:     15$/month
+    }
+
+    connection Gateway -> DiscountedApp { network: "public-to-vpc" }
+    connection DiscountedApp -> StripeAPI { latency: 12ms }
+    connection StripeAPI -> ZeroLatencySaaS { latency: 8ms }
+
+    flow PaymentFlow {
+        contract SLA max 200ms
+        contract Budget max 60$/month
+        step Gateway -> DiscountedApp
+        step DiscountedApp -> StripeAPI
+        step StripeAPI -> ZeroLatencySaaS
+    }
+    """
+    ast = compile_source(source)
+    result = engine.evaluate(ast, "PaymentFlow", percentile=Percentile.P95)
+
+    # 5 (Gateway) + 25 (net) + 20 (ec2 p95) + 12 (net) + 45 (Stripe) + 8 (net) + 0 (ZeroLatencySaaS) = 115ms
+    assert result.total_latency_p95 == 115
+    # 5 + 25 + 8 (ec2 p50) + 12 + 45 + 8 + 0 = 103ms
+    assert result.total_latency_p50 == 103
+    assert result.total_monthly_cost == Decimal("50.00")
+    assert result.is_compliant is True
+
+
+def test_engine_v2_budget_only_and_split_contract_outcomes(engine: ExecutionEngine) -> None:
+    source = """
+    node Web {
+        provider: "aws"
+        service:  "ec2-t3.small"
+    }
+    node DB {
+        provider: "aws"
+        service:  "rds-postgres-db.t3.micro"
+        storage:  50GB
+    }
+    connection Web -> DB { network: "vpc-internal" }
+
+    // Total cost = 15.18 + 18.89 = 34.07; p95 latency = 20 + 1 + 45 = 66ms
+    flow ExactBudgetOnly {
+        contract Budget max 34.07$/month
+        step Web -> DB
+    }
+
+    flow SlaPassBudgetFail {
+        contract SLA max 100ms
+        contract Budget max 30$/month
+        step Web -> DB
+    }
+
+    flow SlaFailBudgetPass {
+        contract SLA max 50ms
+        contract Budget max 40$/month
+        step Web -> DB
+    }
+    """
+    ast = compile_source(source)
+    results = engine.evaluate_all(ast, percentile=Percentile.P95)
+
+    assert len(results) == 3
+
+    r_budget = results[0]
+    assert r_budget.max_allowed is None
+    assert r_budget.is_sla_met is None
+    assert r_budget.is_budget_met is True
+    assert r_budget.is_compliant is True
+
+    r_sla_pass_budget_fail = results[1]
+    assert r_sla_pass_budget_fail.is_sla_met is True
+    assert r_sla_pass_budget_fail.is_budget_met is False
+    assert r_sla_pass_budget_fail.is_compliant is False
+
+    r_sla_fail_budget_pass = results[2]
+    assert r_sla_fail_budget_pass.is_sla_met is False
+    assert r_sla_fail_budget_pass.is_budget_met is True
+    assert r_sla_fail_budget_pass.is_compliant is False
+
+
+def test_engine_v2_evaluate_all_empty_flows_returns_empty(engine: ExecutionEngine) -> None:
+    ast = compile_source('node Web { provider: "aws" service: "ec2-t3.small" }')
+    assert engine.evaluate_all(ast) == []
+
+
+def test_engine_v2_unvalidated_network_and_node_guards(engine: ExecutionEngine) -> None:
+    bad_network_ast = ArchitectureNode(
+        line=1, column=1,
+        components=[],
+        nodes=[
+            NodeDefNode(line=1, column=1, name="A", cost_override=Decimal("10"), latency_override=5),
+            NodeDefNode(line=2, column=1, name="B", cost_override=Decimal("10"), latency_override=5),
+        ],
+        connections=[ConnectionDefNode(line=3, column=1, source="A", target="B", network="missing-net")],
+        flows=[
+            FlowDefNode(
+                line=4, column=1, name="F1",
+                contract=ContractNode(line=5, column=5, max_latency=50),
+                steps=[StepNode(line=6, column=5, source="A", target="B")]
+            )
+        ]
+    )
+    with pytest.raises(SLAExecutionError) as exc_net:
+        engine.evaluate(bad_network_ast, "F1")
+    assert "Network profile 'missing-net' not found in catalog" in str(exc_net.value)
+
+    no_conn_attr_ast = ArchitectureNode(
+        line=1, column=1,
+        components=[],
+        nodes=[
+            NodeDefNode(line=1, column=1, name="A", cost_override=Decimal("10"), latency_override=5),
+            NodeDefNode(line=2, column=1, name="B", cost_override=Decimal("10"), latency_override=5),
+        ],
+        connections=[ConnectionDefNode(line=3, column=1, source="A", target="B")],
+        flows=[
+            FlowDefNode(
+                line=4, column=1, name="F1",
+                contract=ContractNode(line=5, column=5, max_latency=50),
+                steps=[StepNode(line=6, column=5, source="A", target="B")]
+            )
+        ]
+    )
+    with pytest.raises(SLAExecutionError) as exc_conn:
+        engine.evaluate(no_conn_attr_ast, "F1")
+    assert "neither latency nor network profile" in str(exc_conn.value)

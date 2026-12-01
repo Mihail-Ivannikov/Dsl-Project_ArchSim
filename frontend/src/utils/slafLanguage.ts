@@ -1,0 +1,75 @@
+import type * as Monaco from "monaco-editor";
+
+export const SLAF_LANGUAGE_ID = "slaf";
+export const SLAF_THEME_ID = "slaf-dark";
+
+export function registerSlafLanguage(monaco: typeof Monaco): void {
+  const alreadyRegistered = monaco.languages
+    .getLanguages()
+    .some((lang) => lang.id === SLAF_LANGUAGE_ID);
+
+  if (!alreadyRegistered) {
+    monaco.languages.register({ id: SLAF_LANGUAGE_ID });
+
+    monaco.languages.setLanguageConfiguration(SLAF_LANGUAGE_ID, {
+      comments: { lineComment: "//" },
+      brackets: [["{", "}"]],
+      autoClosingPairs: [
+        { open: "{", close: "}" },
+        { open: '"', close: '"' },
+      ],
+    });
+
+    monaco.languages.setMonarchTokensProvider(SLAF_LANGUAGE_ID, {
+      keywords: ["component", "node", "connection", "flow", "contract", "step"],
+      contractKeywords: ["SLA", "Budget", "max", "month"],
+      attributes: ["provider", "service", "runtime", "storage", "latency", "cost", "network"],
+      tokenizer: {
+        root: [
+          [/\/\/.*$/, "comment"],
+          [/"[^"\r\n]*"/, "string"],
+          [/->/, "operator.arrow"],
+          [/\$\/month\b/, "keyword.unit"],
+          [/\b\d+(?:\.\d+)?(?:ms|GB)\b/, "number.unit"],
+          [/\b\d+(?:\.\d+)?\b/, "number"],
+          [/[$:/{}]/, "delimiter"],
+          [
+            /[a-zA-Z_][\w]*/,
+            {
+              cases: {
+                "@keywords": "keyword",
+                "@contractKeywords": "keyword.contract",
+                "@attributes": "attribute.name",
+                "@default": "identifier",
+              },
+            },
+          ],
+          [/\s+/, "white"],
+        ],
+      },
+    });
+  }
+
+  monaco.editor.defineTheme(SLAF_THEME_ID, {
+    base: "vs-dark",
+    inherit: true,
+    rules: [
+      { token: "comment", foreground: "64748b", fontStyle: "italic" },
+      { token: "keyword", foreground: "38bdf8", fontStyle: "bold" },
+      { token: "keyword.contract", foreground: "f472b6", fontStyle: "bold" },
+      { token: "keyword.unit", foreground: "34d399", fontStyle: "bold" },
+      { token: "attribute.name", foreground: "c084fc" },
+      { token: "string", foreground: "fbbf24" },
+      { token: "number", foreground: "34d399" },
+      { token: "number.unit", foreground: "34d399", fontStyle: "bold" },
+      { token: "operator.arrow", foreground: "f97316", fontStyle: "bold" },
+      { token: "identifier", foreground: "e2e8f0" },
+    ],
+    colors: {
+      "editor.background": "#0b1120",
+      "editor.lineHighlightBackground": "#1e293b80",
+      "editorLineNumber.foreground": "#475569",
+      "editorLineNumber.activeForeground": "#94a3b8",
+    },
+  });
+}

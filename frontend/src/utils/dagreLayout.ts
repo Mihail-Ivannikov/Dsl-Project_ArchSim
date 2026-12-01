@@ -1,0 +1,114 @@
+import dagre from "@dagrejs/dagre";
+import { MarkerType, Position, type Edge, type Node } from "reactflow";
+import type {
+  GraphEdgePayload,
+  GraphNodeData,
+  GraphNodePayload,
+  LayoutDirection,
+  Percentile,
+} from "../types/analysis";
+
+export const NODE_WIDTH = 248;
+export const NODE_HEIGHT = 114;
+
+export interface CloudNodeViewData extends GraphNodeData {
+  activePercentile: Percentile;
+  layoutDirection: LayoutDirection;
+}
+
+export function buildLayoutedGraph(
+  rawNodes: GraphNodePayload[],
+  rawEdges: GraphEdgePayload[],
+  direction: LayoutDirection,
+  activePercentile: Percentile
+): { nodes: Node<CloudNodeViewData>[]; edges: Edge[] } {
+  if (rawNodes.length === 0) {
+    return { nodes: [], edges: [] };
+  }
+
+  const graph = new dagre.graphlib.Graph();
+  graph.setDefaultEdgeLabel(() => ({}));
+  graph.setGraph({
+    rankdir: direction,
+    nodesep: 56,
+    ranksep: 96,
+    marginx: 32,
+    marginy: 32,
+  });
+
+  for (const node of rawNodes) {
+    graph.setNode(node.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
+  }
+
+  for (const edge of rawEdges) {
+    graph.setEdge(edge.source, edge.target);
+  }
+
+  dagre.layout(graph);
+
+  const isHorizontal = direction === "LR";
+
+  const nodes: Node<CloudNodeViewData>[] = rawNodes.map((node) => {
+    const pos = graph.node(node.id);
+    const x = pos ? pos.x - NODE_WIDTH / 2 : 0;
+    const y = pos ? pos.y - NODE_HEIGHT / 2 : 0;
+
+    return {
+      id: node.id,
+      type: "cloudNode",
+      position: { x, y },
+      sourcePosition: isHorizontal ? Position.Right : Position.Bottom,
+      targetPosition: isHorizontal ? Position.Left : Position.Top,
+      data: {
+        ...node.data,
+        activePercentile,
+        layoutDirection: direction,
+      },
+    };
+  });
+
+  const edges: Edge[] = rawEdges.map((edge) => {
+    const isBottleneck = edge.data.is_bottleneck;
+    const isActive = edge.data.is_active_in_flow;
+    const strokeColor = isBottleneck ? "#ef4444" : isActive ? "#38bdf8" : "#475569";
+    const labelText = edge.data.network
+      ? `${edge.data.latency_ms}ms · ${edge.data.network}`
+      : `${edge.data.latency_ms}ms`;
+
+    return {
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      type: "smoothstep",
+      animated: isActive,
+      label: labelText,
+      style: {
+        stroke: strokeColor,
+        strokeWidth: isBottleneck ? 3 : isActive ? 2.25 : 1.5,
+        strokeDasharray: isActive ? undefined : "5 5",
+      },
+      labelStyle: {
+        fill: isBottleneck ? "#fecaca" : isActive ? "#e0f2fe" : "#94a3b8",
+        fontWeight: isBottleneck ? 700 : 600,
+        fontSize: 11,
+      },
+      labelBgStyle: {
+        fill: isBottleneck ? "#450a0a" : "#0f172a",
+        fillOpacity: 0.92,
+        stroke: strokeColor,
+        strokeWidth: 1,
+      },
+      labelBgPadding: [6, 3] as [number, number],
+      labelBgBorderRadius: 6,
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: strokeColor,
+        width: 18,
+        height: 18,
+      },
+      data: edge.data,
+    };
+  });
+
+  return { nodes, edges };
+}

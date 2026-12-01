@@ -1,0 +1,306 @@
+import os
+from typing import Any, Literal
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from api.schemas import (
+    AnalyzeRequest,
+    AnalyzeResponse,
+    CatalogResponse,
+    CostBreakdownItemSchema,
+    CostSummarySchema,
+    DiagnosticItem,
+    ErrorResponse,
+    FlowResultSchema,
+    GraphPayloadSchema,
+    HealthResponse,
+    TraceItemSchema
+)
+from sla_flow.catalog import CloudCatalog
+from sla_flow.cost_engine import CostBreakdownItem, CostResult
+from sla_flow.engine import ExecutionResult, Percentile
+from sla_flow.exceptions import (
+    SLACatalogError,
+    SLAErrorCollection,
+    SLAExecutionError,
+    SLAFlowError,
+    SLAFlowException,
+    SLALexicalError,
+    SLASemanticError,
+    SLASyntaxError
+)
+from sla_flow.graph import GraphSerializer
+from sla_flow.pipeline import AnalysisBundle, SLAFlowPipeline
+
+
+DiagnosticStage = Literal["lexical", "syntax", "semantic", "execution", "catalog", "unknown"]
+
+STAGE_MAP: dict[type[SLAFlowException], DiagnosticStage] = {
+    SLALexicalError: "lexical",
+    SLASyntaxError: "syntax",
+    SLASemanticError: "semantic",
+    SLAExecutionError: "execution",
+    SLACatalogError: "catalog",
+}
+
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+
+def _get_cors_origins() -> list[str]:
+    """
+    Resolve allowed CORS origins from the environment or fall back to local frontend defaults.
+
+    Returns:
+        list[str]: Allowed origin URLs for CORS middleware.
+    """
+    raw_origins = os.environ.get("SLAFLOW_CORS_ORIGINS", "").strip()
+    if not raw_origins:
+        return list(DEFAULT_CORS_ORIGINS)
+    return [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
+
+
+def _exception_to_error_response(error: SLAFlowException) -> ErrorResponse:
+    """
+    Convert a domain SLAFlowException or error collection into a structured API ErrorResponse.
+
+    Args:
+        error (SLAFlowException): Raised compilation, catalog, or execution exception.
+
+    Returns:
+        ErrorResponse: Structured payload containing summary detail and diagnostics list.
+    """
+    if isinstance(error, SLAErrorCollection):
+        diagnostics = [
+            DiagnosticItem(
+                stage=STAGE_MAP.get(type(sub_err), "unknown"),
+                message=sub_err.message,
+                line=sub_err.line,
+                column=sub_err.column,
+            )
+            for sub_err in error.errors
+        ]
+        return ErrorResponse(
+            detail=f"Compilation failed with {len(diagnostics)} error(s).",
+            diagnostics=diagnostics,
+        )
+
+    if isinstance(error, SLAFlowError):
+        diagnostic = DiagnosticItem(
+            stage=STAGE_MAP.get(type(error), "unknown"),
+            message=error.message,
+            line=error.line,
+            column=error.column,
+        )
+        return ErrorResponse(detail=str(error), diagnostics=[diagnostic])
+
+    diagnostic = DiagnosticItem(
+        stage=STAGE_MAP.get(type(error), "unknown"),
+        message=str(error),
+        line=None,
+        column=None,
+    )
+    return ErrorResponse(detail=str(error), diagnostics=[diagnostic])
+
+
+def _map_cost_item(item: CostBreakdownItem) -> CostBreakdownItemSchema:
+    """
+    Map a domain CostBreakdownItem to its Pydantic response schema.
+
+    Args:
+        item (CostBreakdownItem): Domain BOM line item.
+
+    Returns:
+        CostBreakdownItemSchema: Serialized BOM line item.
+    """
+    return CostBreakdownItemSchema(
+        node_name=item.node_name,
+        provider=item.provider,
+        service=item.service,
+        base_cost=float(item.base_cost),
+        storage_gb=item.storage_gb,
+        storage_cost=float(item.storage_cost),
+        total_cost=float(item.total_cost),
+        is_override=item.is_override,
+    )
+
+
+def _map_cost_summary(cost_result: CostResult) -> CostSummarySchema:
+    """
+    Map a domain CostResult to its Pydantic summary schema.
+
+    Args:
+        cost_result (CostResult): Architecture-wide cost result.
+
+    Returns:
+        CostSummarySchema: Serialized cost summary and BOM items.
+    """
+    most_expensive = (
+        _map_cost_item(cost_result.most_expensive_node)
+        if cost_result.most_expensive_node is not None
+        else None
+    )
+    return CostSummarySchema(
+        total_monthly_cost=float(cost_result.total_monthly_cost),
+        most_expensive_node=most_expensive,
+        items=[_map_cost_item(item) for item in cost_result.items],
+    )
+
+
+def _map_flow_result(result: ExecutionResult) -> FlowResultSchema:
+    """
+    Map a domain ExecutionResult to its Pydantic flow result schema.
+
+    Args:
+        result (ExecutionResult): Flow evaluation result.
+
+    Returns:
+        FlowResultSchema: Serialized flow metrics, compliance flags, bottleneck, and trace.
+    """
+    eval_pct: Literal["p50", "p95"] = "p50" if result.evaluated_percentile == Percentile.P50 else "p95"
+    return FlowResultSchema(
+        flow_name=result.flow_name,
+        total_latency=result.total_latency,
+        total_latency_p50=result.total_latency_p50,
+        total_latency_p95=result.total_latency_p95,
+        evaluated_percentile=eval_pct,
+        max_allowed=result.max_allowed,
+        is_sla_met=result.is_sla_met,
+        total_monthly_cost=float(result.total_monthly_cost),
+        max_budget=float(result.max_budget) if result.max_budget is not None else None,
+        is_budget_met=result.is_budget_met,
+        is_compliant=result.is_compliant,
+        bottleneck=TraceItemSchema(
+            name=result.bottleneck.name,
+            item_type="component" if result.bottleneck.item_type.value == "component" else "connection",
+            latency=result.bottleneck.latency,
+        ),
+        trace=[
+            TraceItemSchema(
+                name=item.name,
+                item_type="component" if item.item_type.value == "component" else "connection",
+                latency=item.latency,
+            )
+            for item in result.trace
+        ],
+    )
+
+
+def _map_bundle_to_response(
+    bundle: AnalysisBundle,
+    graph_payload: dict[str, Any]
+) -> AnalyzeResponse:
+    """
+    Assemble a complete AnalyzeResponse from an AnalysisBundle and graph topology payload.
+
+    Args:
+        bundle (AnalysisBundle): Validated pipeline evaluation bundle.
+        graph_payload (dict[str, Any]): Serialized React Flow nodes and edges.
+
+    Returns:
+        AnalyzeResponse: Validated API response model.
+    """
+    active_flow = bundle.results[0].flow_name if bundle.results else None
+    pct: Literal["p50", "p95"] = "p50" if bundle.percentile == Percentile.P50 else "p95"
+
+    return AnalyzeResponse(
+        percentile=pct,
+        is_compliant=bundle.is_compliant,
+        active_flow=active_flow,
+        cost=_map_cost_summary(bundle.cost_result),
+        flows=[_map_flow_result(result) for result in bundle.results],
+        graph=GraphPayloadSchema.model_validate(graph_payload),
+    )
+
+
+def create_app(catalog: CloudCatalog | None = None) -> FastAPI:
+    """
+    Create and configure the FastAPI application instance with an immutable CloudCatalog.
+
+    Args:
+        catalog (CloudCatalog | None): Optional catalog override for testing or custom environments.
+
+    Returns:
+        FastAPI: Configured FastAPI application.
+    """
+    active_catalog = catalog if catalog is not None else CloudCatalog.default()
+
+    app = FastAPI(
+        title="ArchSim (SLA-Flow v2) API",
+        version="2.0.0",
+        description="HTTP API for SLA-Flow architecture modeling, latency analysis, FinOps cost estimation, and graph topology export.",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_get_cors_origins(),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/api/health", response_model=HealthResponse)
+    def health() -> HealthResponse:
+        """
+        Return service liveness status and API version.
+
+        Returns:
+            HealthResponse: Liveness payload.
+        """
+        return HealthResponse(status="ok", version="2.0.0")
+
+    @app.get("/api/catalog", response_model=CatalogResponse)
+    def get_catalog() -> CatalogResponse:
+        """
+        Return the active offline cloud pricing and network latency catalog.
+
+        Returns:
+            CatalogResponse: Providers, service tiers, and network profiles.
+        """
+        return CatalogResponse.model_validate(active_catalog.to_dict())
+
+    @app.post(
+        "/api/analyze",
+        response_model=AnalyzeResponse,
+        responses={422: {"model": ErrorResponse}},
+    )
+    def analyze(request: AnalyzeRequest) -> AnalyzeResponse | JSONResponse:
+        """
+        Compile, validate, and simulate an SLA-Flow DSL source script.
+
+        Args:
+            request (AnalyzeRequest): DSL source text, optional flow filter, and target percentile.
+
+        Returns:
+            AnalyzeResponse | JSONResponse: Full simulation and graph payload (200) or structured diagnostics (422).
+        """
+        pipeline = SLAFlowPipeline(catalog=active_catalog)
+        graph_serializer = GraphSerializer(catalog=active_catalog)
+        percentile = Percentile(request.percentile)
+
+        try:
+            bundle = pipeline.analyze_source(
+                request.source,
+                flow_name=request.flow,
+                percentile=percentile,
+            )
+        except SLAFlowException as err:
+            error_payload = _exception_to_error_response(err)
+            return JSONResponse(status_code=422, content=error_payload.model_dump())
+
+        active_result = bundle.results[0] if bundle.results else None
+        graph_payload = graph_serializer.serialize(
+            ast=bundle.ast,
+            cost_result=bundle.cost_result,
+            active_result=active_result,
+        )
+        return _map_bundle_to_response(bundle, graph_payload)
+
+    return app
+
+
+app = create_app()

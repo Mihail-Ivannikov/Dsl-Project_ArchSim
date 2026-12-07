@@ -1,10 +1,11 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from sla_flow.ast_nodes import ArchitectureNode
 from sla_flow.catalog import CloudCatalog
 from sla_flow.cost_engine import CostEngine, CostResult
 from sla_flow.engine import ExecutionEngine, ExecutionResult, Percentile
 from sla_flow.lexer import Lexer
+from sla_flow.linter import ArchitectureLinter, LintFinding
 from sla_flow.parser import Parser
 from sla_flow.semantic import SemanticAnalyzer
 
@@ -15,6 +16,7 @@ class AnalysisBundle:
     results: list[ExecutionResult]
     cost_result: CostResult
     percentile: Percentile
+    findings: list[LintFinding] = field(default_factory=list)
 
     @property
     def is_compliant(self) -> bool:
@@ -22,7 +24,7 @@ class AnalysisBundle:
         Determine whether all evaluated flows satisfy every declared contract.
 
         Returns:
-            bool: True if no flows were evaluated or all flows passed SLA and Budget contracts.
+            bool: True if no flows were evaluated or all flows passed SLA, Budget, and Availability contracts.
         """
         return all(result.is_compliant for result in self.results) if self.results else True
 
@@ -35,6 +37,7 @@ class SLAFlowPipeline:
         self.analyzer = SemanticAnalyzer(catalog=self.catalog)
         self.cost_engine = CostEngine(catalog=self.catalog)
         self.engine = ExecutionEngine(catalog=self.catalog, cost_engine=self.cost_engine)
+        self.linter = ArchitectureLinter(catalog=self.catalog)
 
     def analyze_source(
         self,
@@ -43,7 +46,7 @@ class SLAFlowPipeline:
         percentile: Percentile = Percentile.P95
     ) -> AnalysisBundle:
         """
-        Execute the full compilation, cost, and latency analysis pipeline on raw DSL text.
+        Execute the full compilation, cost, latency, availability, and linter pipeline on raw DSL text.
 
         Args:
             source (str): Raw SLA-Flow DSL source text.
@@ -51,7 +54,7 @@ class SLAFlowPipeline:
             percentile (Percentile): Latency percentile used for SLA evaluation.
 
         Returns:
-            AnalysisBundle: Validated AST, flow results, architecture cost breakdown, and percentile.
+            AnalysisBundle: Validated AST, flow results, cost breakdown, percentile, and lint findings.
 
         Raises:
             SLAFlowException: If lexical, syntax, semantic, or execution errors occur.
@@ -65,8 +68,8 @@ class SLAFlowPipeline:
         else:
             results = self.engine.evaluate_all(validated_ast, percentile=percentile)
 
-        if results:
-            cost_result = self.cost_engine.calculate(validated_ast) if not results[0].cost_breakdown else CostResult(
+        if results and results[0].cost_breakdown:
+            cost_result = CostResult(
                 total_monthly_cost=results[0].total_monthly_cost,
                 items=results[0].cost_breakdown,
                 most_expensive_node=max(results[0].cost_breakdown, key=lambda item: item.total_cost)
@@ -74,11 +77,14 @@ class SLAFlowPipeline:
         else:
             cost_result = self.cost_engine.calculate(validated_ast)
 
+        findings = self.linter.lint(validated_ast, cost_result, results)
+
         return AnalysisBundle(
             ast=validated_ast,
             results=results,
             cost_result=cost_result,
-            percentile=percentile
+            percentile=percentile,
+            findings=findings,
         )
 
     def analyze_file(
@@ -96,7 +102,7 @@ class SLAFlowPipeline:
             percentile (Percentile): Latency percentile used for SLA evaluation.
 
         Returns:
-            AnalysisBundle: Validated AST, flow results, architecture cost breakdown, and percentile.
+            AnalysisBundle: Validated AST, flow results, cost breakdown, percentile, and lint findings.
 
         Raises:
             OSError: If the file cannot be read or does not exist.

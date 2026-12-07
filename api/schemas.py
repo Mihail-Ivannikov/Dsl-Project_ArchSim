@@ -1,5 +1,6 @@
 from typing import Literal
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
 
 
 class AnalyzeRequest(BaseModel):
@@ -116,6 +117,16 @@ class GraphPayloadSchema(BaseModel):
     edges: list[GraphEdgeSchema]
 
 
+class LintFindingSchema(BaseModel):
+    rule_id: str
+    severity: Literal["info", "warning", "critical"]
+    message: str
+    remediation: str
+    line: int
+    column: int
+    target: str
+
+
 class AnalyzeResponse(BaseModel):
     percentile: Literal["p50", "p95"]
     is_compliant: bool
@@ -123,6 +134,7 @@ class AnalyzeResponse(BaseModel):
     cost: CostSummarySchema
     flows: list[FlowResultSchema]
     graph: GraphPayloadSchema
+    findings: list[LintFindingSchema] = Field(default_factory=list)
 
 
 class DiagnosticItem(BaseModel):

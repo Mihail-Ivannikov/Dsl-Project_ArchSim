@@ -1,3 +1,4 @@
+from sla_flow.linter import LintFinding, LintSeverity
 import argparse
 import json
 import sys
@@ -212,41 +213,93 @@ class ReportFormatter:
 
         return "\n".join(lines)
 
+    
+
+    def format_findings(self, findings: list[LintFinding]) -> str:
+        """
+        Format DevOps architecture linter findings into a readable terminal section.
+
+        Args:
+            findings (list[LintFinding]): Ordered audit findings from ArchitectureLinter.
+
+        Returns:
+            str: Formatted findings section with severity, rule ID, coordinates, and remediation.
+        """
+        divider = "=" * 60
+        lines = [
+            divider,
+            f"Architecture Audit Findings ({len(findings)})",
+            divider,
+        ]
+        for finding in findings:
+            sev = finding.severity.value.upper()
+            lines.append(
+                f"  [{sev}] {finding.rule_id} (L{finding.line}:{finding.column}) "
+                f"[{finding.target}] {finding.message}"
+            )
+            lines.append(f"      Fix: {finding.remediation}")
+        return "\n".join(lines)
+
     def format_report(
         self,
         results: list[ExecutionResult],
         cost_result: CostResult | None = None,
-        include_bom: bool = False
+        include_bom: bool = False,
+        findings: list[LintFinding] | None = None
     ) -> str:
         """
-        Format flow execution results and optional BOM summary into a complete terminal report.
+        Format flow execution results, optional BOM summary, and audit findings into a terminal report.
 
         Args:
             results (list[ExecutionResult]): List of evaluated flow results.
             cost_result (CostResult | None): Optional architecture cost breakdown.
             include_bom (bool): Whether to append the BOM table when items exist.
+            findings (list[LintFinding] | None): Optional architecture audit findings.
 
         Returns:
             str: Complete formatted report or an empty-architecture notice.
         """
+        blocks: list[str] = []
         if not results:
-            base = "No flows declared in architecture."
-            if include_bom and cost_result is not None and cost_result.items:
-                return f"{base}\n\n{self.format_bom(cost_result)}"
-            return base
+            blocks.append("No flows declared in architecture.")
+        else:
+            blocks.extend(self.format_flow_result(result) for result in results)
 
-        blocks = [self.format_flow_result(result) for result in results]
         if include_bom and cost_result is not None and cost_result.items:
             blocks.append(self.format_bom(cost_result))
 
+        if findings:
+            blocks.append(self.format_findings(findings))
+
         return "\n\n".join(blocks)
+
+    @staticmethod
+    def _serialize_finding(finding: LintFinding) -> dict[str, Any]:
+        """
+        Convert a LintFinding into a JSON-serializable dictionary.
+
+        Args:
+            finding (LintFinding): Architecture linter finding.
+
+        Returns:
+            dict[str, Any]: Serialized finding payload.
+        """
+        return {
+            "rule_id": finding.rule_id,
+            "severity": finding.severity.value,
+            "message": finding.message,
+            "remediation": finding.remediation,
+            "line": finding.line,
+            "column": finding.column,
+            "target": finding.target,
+        }
 
     def format_json_report(self, bundle: AnalysisBundle, graph_payload: dict[str, Any]) -> str:
         """
-        Serialize a complete AnalysisBundle and React Flow graph topology into formatted JSON.
+        Serialize a complete AnalysisBundle, linter findings, and React Flow graph into JSON.
 
         Args:
-            bundle (AnalysisBundle): Evaluated analysis results and cost summary.
+            bundle (AnalysisBundle): Evaluated analysis results, cost summary, and findings.
             graph_payload (dict[str, Any]): Serialized React Flow nodes and edges.
 
         Returns:
@@ -257,6 +310,7 @@ class ReportFormatter:
             "is_compliant": bundle.is_compliant,
             "cost": self._serialize_cost_result(bundle.cost_result),
             "flows": [self._serialize_execution_result(result) for result in bundle.results],
+            "findings": [self._serialize_finding(f) for f in bundle.findings],
             "graph": graph_payload,
         }
         return json.dumps(payload, indent=2)
@@ -435,6 +489,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Emit machine-readable JSON including BOM and graph topology."
     )
+    analyze_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit with code 2 if any CRITICAL architecture linter findings are detected."
+    )
 
     return parser
 
@@ -483,10 +542,16 @@ def handle_analyze(
             formatter.format_report(
                 bundle.results,
                 cost_result=bundle.cost_result,
-                include_bom=include_bom
+                include_bom=include_bom,
+                findings=bundle.findings
             ),
             file=sys.stdout
         )
+
+    strict = bool(getattr(args, "strict", False))
+    has_critical_findings = any(f.severity == LintSeverity.CRITICAL for f in bundle.findings)
+    if strict and has_critical_findings:
+        return int(ExitCode.ERROR)
 
     if not bundle.results or bundle.is_compliant:
         return int(ExitCode.PASS)

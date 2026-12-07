@@ -14,7 +14,8 @@ from api.schemas import (
     FlowResultSchema,
     GraphPayloadSchema,
     HealthResponse,
-    TraceItemSchema
+    TraceItemSchema,
+    LintFindingSchema
 )
 from sla_flow.catalog import CloudCatalog
 from sla_flow.cost_engine import CostBreakdownItem, CostResult
@@ -206,6 +207,33 @@ def _map_flow_result(result: ExecutionResult) -> FlowResultSchema:
         ],
     )
 
+
+
+def _map_lint_finding(finding: LintFinding) -> LintFindingSchema:
+    """
+    Map a domain LintFinding to its Pydantic response schema.
+
+    Args:
+        finding (LintFinding): Architecture linter finding.
+
+    Returns:
+        LintFindingSchema: Serialized finding schema.
+    """
+    sev: Literal["info", "warning", "critical"] = (
+        "critical"
+        if finding.severity.value == "critical"
+        else ("warning" if finding.severity.value == "warning" else "info")
+    )
+    return LintFindingSchema(
+        rule_id=finding.rule_id,
+        severity=sev,
+        message=finding.message,
+        remediation=finding.remediation,
+        line=finding.line,
+        column=finding.column,
+        target=finding.target,
+    )
+
 def _map_bundle_to_response(
     bundle: AnalysisBundle,
     graph_payload: dict[str, Any]
@@ -230,8 +258,8 @@ def _map_bundle_to_response(
         cost=_map_cost_summary(bundle.cost_result),
         flows=[_map_flow_result(result) for result in bundle.results],
         graph=GraphPayloadSchema.model_validate(graph_payload),
+        findings=[_map_lint_finding(f) for f in bundle.findings]
     )
-
 
 def create_app(catalog: CloudCatalog | None = None) -> FastAPI:
     """

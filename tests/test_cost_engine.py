@@ -223,3 +223,65 @@ def test_cost_engine_injected_custom_catalog() -> None:
     )
     result = CostEngine(catalog=custom_catalog).calculate(ast)
     assert result.total_monthly_cost == Decimal("44.00")
+
+
+def test_cost_engine_v3_replicas_traffic_requests_and_si_egress() -> None:
+    source = """
+    node GW {
+        provider: "aws"
+        service:  "api-gateway-http"
+    }
+    node App {
+        provider: "aws"
+        service:  "ec2-t3.small"
+        replicas: 2
+    }
+    node Cache {
+        provider: "aws"
+        service:  "elasticache-redis-cache.t3.micro"
+    }
+    node Fn {
+        provider: "aws"
+        service:  "lambda-standard"
+    }
+
+    connection GW -> App    { network: "public-to-vpc" }
+    connection App -> Cache { network: "vpc-internal" }
+    connection App -> Fn    { network: "aws-backbone" }
+
+    flow Checkout {
+        contract SLA max 200ms
+        contract Budget max 100$/month
+        traffic: 10M/month
+
+        step GW -> App { payload: 10KB }
+        cached step App -> Cache -> Fn { cache_hit: 0.80 payload: 50KB }
+    }
+    """
+    ast = compile_source(source)
+    result = CostEngine().calculate(ast)
+
+    by_name = {item.node_name: item for item in result.items}
+
+    # GW: $0 base + 10M*$1.00 ($10.00 req) + 10KB*10M=100GB*$0.09 ($9.00 egress) = $19.00
+    assert by_name["GW"].request_cost == Decimal("10.00")
+    assert by_name["GW"].egress_cost == Decimal("9.00")
+    assert by_name["GW"].total_cost == Decimal("19.00")
+
+    # App: 2 * $15.18 ($30.36) + 50KB*10M*0.20=100GB*$0.01 ($1.00 egress) = $31.36
+    assert by_name["App"].replicas == 2
+    assert by_name["App"].base_cost == Decimal("30.36")
+    assert by_name["App"].egress_cost == Decimal("1.00")
+    assert by_name["App"].total_cost == Decimal("31.36")
+
+    # Cache: $12.41
+    assert by_name["Cache"].total_cost == Decimal("12.41")
+
+    # Fn: (1 - 0.80) * 10M = 2M * $0.20 = $0.40
+    assert by_name["Fn"].request_cost == Decimal("0.40")
+    assert by_name["Fn"].total_cost == Decimal("0.40")
+
+    assert result.total_request_cost == Decimal("10.40")
+    assert result.total_egress_cost == Decimal("10.00")
+    assert result.total_monthly_cost == Decimal("63.17")
+    assert sum((i.total_cost for i in result.items), Decimal("0.00")) == result.total_monthly_cost

@@ -84,11 +84,30 @@ class ReportFormatter:
                     f"exceeded by ${exceeded_cost:.2f})"
                 )
 
+        if result.min_availability_pct is not None:
+            avail_status = "PASS" if result.is_availability_met else "FAIL"
+            lines.append(
+                f"Availability: {avail_status} ({result.availability_pct:.4f}% / "
+                f"{result.min_availability_pct}% min, "
+                f"~{result.downtime_minutes_per_month:.2f} min/mo downtime)"
+            )
+
         if result.total_latency_p50 > 0 or result.total_latency_p95 > 0:
             lines.append(
                 f"Percentile : {result.evaluated_percentile.value} "
                 f"(p50: {result.total_latency_p50}ms, p95: {result.total_latency_p95}ms)"
             )
+
+        active_cold = (
+            result.cold_miss_latency_p50
+            if result.evaluated_percentile == Percentile.P50
+            else result.cold_miss_latency_p95
+        )
+        if active_cold > result.total_latency:
+            lines.append(f"Cold-Miss  : {active_cold}ms (worst-case 0% cache hit)")
+
+        if result.async_lag_ms > 0:
+            lines.append(f"Async Lag  : {result.async_lag_ms}ms (excluded from sync SLA)")
 
         bottleneck_line = (
             f"Bottleneck : {result.bottleneck.name} "
@@ -136,12 +155,13 @@ class ReportFormatter:
             lines.append("No nodes or components declared.")
             return "\n".join(lines)
 
-        headers = ("Node", "Provider", "Service", "Storage", "Base", "Storage Cost", "Total/mo")
+        headers = ("Node", "Provider", "Service", "Rep", "Storage", "Base", "Storage Cost", "Total/mo")
         rows = [
             (
                 item.node_name,
                 item.provider,
                 item.service,
+                f"x{item.replicas}",
                 f"{item.storage_gb}GB",
                 f"${item.base_cost:.2f}",
                 f"${item.storage_cost:.2f}",
@@ -162,7 +182,8 @@ class ReportFormatter:
             f"{headers[3]:>{widths[3]}}  "
             f"{headers[4]:>{widths[4]}}  "
             f"{headers[5]:>{widths[5]}}  "
-            f"{headers[6]:>{widths[6]}}"
+            f"{headers[6]:>{widths[6]}}  "
+            f"{headers[7]:>{widths[7]}}"
         )
         lines.append(header_line)
         lines.append("-" * len(header_line))
@@ -175,10 +196,15 @@ class ReportFormatter:
                 f"{row[3]:>{widths[3]}}  "
                 f"{row[4]:>{widths[4]}}  "
                 f"{row[5]:>{widths[5]}}  "
-                f"{row[6]:>{widths[6]}}"
+                f"{row[6]:>{widths[6]}}  "
+                f"{row[7]:>{widths[7]}}"
             )
 
         lines.append("-" * len(header_line))
+        if cost_result.total_request_cost > Decimal("0.00"):
+            lines.append(f"Request Fees      : ${cost_result.total_request_cost:.2f}/month")
+        if cost_result.total_egress_cost > Decimal("0.00"):
+            lines.append(f"Network Egress    : ${cost_result.total_egress_cost:.2f}/month")
         lines.append(f"Total Monthly Cost: ${cost_result.total_monthly_cost:.2f}/month")
         if cost_result.most_expensive_node is not None:
             top = cost_result.most_expensive_node
@@ -250,9 +276,12 @@ class ReportFormatter:
             "node_name": item.node_name,
             "provider": item.provider,
             "service": item.service,
+            "replicas": item.replicas,
             "base_cost": float(item.base_cost),
             "storage_gb": item.storage_gb,
             "storage_cost": float(item.storage_cost),
+            "request_cost": float(item.request_cost),
+            "egress_cost": float(item.egress_cost),
             "total_cost": float(item.total_cost),
             "is_override": item.is_override,
         }
@@ -274,6 +303,8 @@ class ReportFormatter:
         )
         return {
             "total_monthly_cost": float(cost_result.total_monthly_cost),
+            "total_request_cost": float(cost_result.total_request_cost),
+            "total_egress_cost": float(cost_result.total_egress_cost),
             "most_expensive_node": most_expensive,
             "items": [self._serialize_cost_item(item) for item in cost_result.items],
         }
@@ -294,12 +325,24 @@ class ReportFormatter:
             "total_latency": result.total_latency,
             "total_latency_p50": result.total_latency_p50,
             "total_latency_p95": result.total_latency_p95,
+            "cold_miss_latency_p50": result.cold_miss_latency_p50,
+            "cold_miss_latency_p95": result.cold_miss_latency_p95,
+            "async_lag_ms": result.async_lag_ms,
             "evaluated_percentile": result.evaluated_percentile.value,
             "max_allowed": result.max_allowed,
             "is_sla_met": result.is_sla_met,
             "total_monthly_cost": float(result.total_monthly_cost),
             "max_budget": float(result.max_budget) if result.max_budget is not None else None,
             "is_budget_met": result.is_budget_met,
+            "availability_pct": float(result.availability_pct),
+            "min_availability_pct": (
+                float(result.min_availability_pct)
+                if result.min_availability_pct is not None
+                else None
+            ),
+            "is_availability_met": result.is_availability_met,
+            "downtime_minutes_per_month": float(result.downtime_minutes_per_month),
+            "traffic_millions": float(result.traffic_millions),
             "is_compliant": result.is_compliant,
             "bottleneck": {
                 "name": result.bottleneck.name,
@@ -360,7 +403,7 @@ def build_parser() -> argparse.ArgumentParser:
     """
     parser = argparse.ArgumentParser(
         prog="sla-flow",
-        description="Static software architecture modeling, latency, and FinOps cost analysis tool."
+        description="Static software architecture modeling, latency, availability, and FinOps cost analysis tool."
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 

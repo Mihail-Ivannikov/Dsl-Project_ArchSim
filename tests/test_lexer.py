@@ -93,14 +93,14 @@ def test_lexer_error_accumulation() -> None:
     lexer = Lexer()
 
     with pytest.raises(SLAErrorCollection) as exc_info:
-        lexer.tokenize("component A # B %")
+        lexer.tokenize("component A # B @")
 
     errors = exc_info.value.errors
     assert len(errors) == 2
     assert errors[0].column == 13
     assert errors[0].message == "Unexpected character '#'"
     assert errors[1].column == 17
-    assert errors[1].message == "Unexpected character '%'"
+    assert errors[1].message == "Unexpected character '@'"
 
 
 def test_lexer_reentrancy() -> None:
@@ -174,3 +174,20 @@ def test_lexer_rejects_malformed_decimal_numbers(bad_number: str) -> None:
     errors = exc_info.value.errors
     assert len(errors) == 1
     assert f"Invalid numeric literal '{bad_number}'" in errors[0].message
+
+def test_lexer_v3_keywords_percent_and_units() -> None:
+    source = (
+        "flow F { contract Availability min 99.95% traffic: 10M/month "
+        "parallel { branch { async step A -> B { payload: 64KB } "
+        "cached step A -> C -> D { cache_hit: 0.85 } } } }"
+    )
+    tokens = Lexer().tokenize(source)
+    types = [t.type_ for t in tokens]
+
+    assert TokenType.AVAILABILITY in types
+    assert TokenType.MIN in types
+    assert TokenType.PERCENT in types
+    assert TokenType.PARALLEL in types
+    assert TokenType.BRANCH in types
+    assert TokenType.ASYNC in types
+    assert TokenType.CACHED in types

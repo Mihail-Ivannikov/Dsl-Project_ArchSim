@@ -23,12 +23,17 @@ class CostBreakdownItemSchema(BaseModel):
     storage_cost: float
     total_cost: float
     is_override: bool
+    replicas: int = 1
+    request_cost: float = 0.0
+    egress_cost: float = 0.0
 
 
 class CostSummarySchema(BaseModel):
     total_monthly_cost: float
     most_expensive_node: CostBreakdownItemSchema | None
     items: list[CostBreakdownItemSchema]
+    total_request_cost: float = 0.0
+    total_egress_cost: float = 0.0
 
 
 class FlowResultSchema(BaseModel):
@@ -45,6 +50,14 @@ class FlowResultSchema(BaseModel):
     is_compliant: bool
     bottleneck: TraceItemSchema
     trace: list[TraceItemSchema]
+    cold_miss_latency_p50: int = 0
+    cold_miss_latency_p95: int = 0
+    async_lag_ms: int = 0
+    availability_pct: float = 100.0
+    min_availability_pct: float | None = None
+    is_availability_met: bool | None = None
+    downtime_minutes_per_month: float = 0.0
+    traffic_millions: float = 0.0
 
 
 class GraphPositionSchema(BaseModel):
@@ -61,6 +74,8 @@ class GraphNodeDataSchema(BaseModel):
     icon: str
     runtime: str | None
     port: int | None = None
+    replicas: int = 1
+    availability_pct: float = 99.9
     specs: str
     storage_gb: int
     monthly_cost: float
@@ -83,6 +98,8 @@ class GraphEdgeDataSchema(BaseModel):
     latency_ms: int
     is_active_in_flow: bool
     is_bottleneck: bool
+    is_async: bool = False
+    is_cached: bool = False
 
 
 class GraphEdgeSchema(BaseModel):

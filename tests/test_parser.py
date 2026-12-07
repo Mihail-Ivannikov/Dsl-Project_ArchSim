@@ -210,3 +210,79 @@ def test_parser_v2_syntax_rejections(bad_source: str, expected_msg: str) -> None
     with pytest.raises(SLASyntaxError) as exc_info:
         get_ast(bad_source)
     assert expected_msg in exc_info.value.message
+
+def test_parser_v3_parallel_cached_async_and_availability() -> None:
+    source = """
+    node Web {
+        provider: "aws"
+        service:  "ec2-t3.small"
+        replicas: 2
+        availability: 99.95%
+    }
+    node Redis {
+        provider: "aws"
+        service:  "elasticache-redis-cache.t3.micro"
+        cache_hit: 0.85
+    }
+    node DB {
+        provider: "aws"
+        service:  "rds-postgres-db.t3.micro"
+        storage:  50GB
+    }
+    node Queue {
+        provider: "aws"
+        service:  "sqs-standard"
+    }
+
+    connection Web -> Redis { network: "vpc-internal" }
+    connection Web -> DB    { network: "vpc-internal" }
+    connection Web -> Queue { network: "queue-async-handoff" }
+
+    flow OrderCheckout {
+        contract SLA max 120ms
+        contract Budget max 100$/month
+        contract Availability min 99.5%
+        traffic: 10M/month
+
+        parallel {
+            branch {
+                cached step Web -> Redis -> DB { cache_hit: 0.90 payload: 16KB timeout: 80ms retries: 1 }
+            }
+            branch {
+                async step Web -> Queue { payload: 8KB }
+            }
+        }
+    }
+    """
+    ast = get_ast(source)
+
+    assert ast.nodes[0].replicas == 2
+    assert ast.nodes[0].availability_override == Decimal("99.95")
+    assert ast.nodes[1].cache_hit == Decimal("0.85")
+
+    flow = ast.flows[0]
+    assert flow.availability_contract is not None
+    assert flow.availability_contract.min_availability_pct == Decimal("99.5")
+    assert flow.traffic_millions == Decimal("10")
+    assert len(flow.items) == 1
+
+
+@pytest.mark.parametrize(
+    "bad_source, expected_msg",
+    [
+        ("flow F { contract Availability min 99.9 step A -> B }", "Expected '%'"),
+        ("flow F { contract SLA max 10ms step A -> B { cache_hit: 0.8 } }", "only allowed on 'cached step'"),
+        ("flow F { contract SLA max 10ms step A -> B { } }", "Step options block cannot be empty"),
+        ("flow F { contract SLA max 10ms parallel { } }", "Parallel block must contain at least one branch"),
+        ("flow F { contract SLA max 10ms parallel { branch { } } }", "Parallel branch must contain at least one step"),
+        ("node W { replicas: 1.5 }", "Expected integer value for replicas"),
+        (
+            "flow F { contract Availability min 99% contract Availability min 99.9% step A -> B }",
+            "Duplicate Availability contract"
+        ),
+    ]
+)
+def test_parser_v3_rejects_invalid_syntax(bad_source: str, expected_msg: str) -> None:
+    with pytest.raises(SLASyntaxError) as exc_info:
+        get_ast(bad_source)
+    assert expected_msg in exc_info.value.message

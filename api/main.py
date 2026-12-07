@@ -126,6 +126,9 @@ def _map_cost_item(item: CostBreakdownItem) -> CostBreakdownItemSchema:
         storage_cost=float(item.storage_cost),
         total_cost=float(item.total_cost),
         is_override=item.is_override,
+        replicas=item.replicas,
+        request_cost=float(item.request_cost),
+        egress_cost=float(item.egress_cost),
     )
 
 
@@ -148,6 +151,8 @@ def _map_cost_summary(cost_result: CostResult) -> CostSummarySchema:
         total_monthly_cost=float(cost_result.total_monthly_cost),
         most_expensive_node=most_expensive,
         items=[_map_cost_item(item) for item in cost_result.items],
+        total_request_cost=float(cost_result.total_request_cost),
+        total_egress_cost=float(cost_result.total_egress_cost),
     )
 
 
@@ -174,6 +179,18 @@ def _map_flow_result(result: ExecutionResult) -> FlowResultSchema:
         max_budget=float(result.max_budget) if result.max_budget is not None else None,
         is_budget_met=result.is_budget_met,
         is_compliant=result.is_compliant,
+        cold_miss_latency_p50=result.cold_miss_latency_p50,
+        cold_miss_latency_p95=result.cold_miss_latency_p95,
+        async_lag_ms=result.async_lag_ms,
+        availability_pct=float(result.availability_pct),
+        min_availability_pct=(
+            float(result.min_availability_pct)
+            if result.min_availability_pct is not None
+            else None
+        ),
+        is_availability_met=result.is_availability_met,
+        downtime_minutes_per_month=float(result.downtime_minutes_per_month),
+        traffic_millions=float(result.traffic_millions),
         bottleneck=TraceItemSchema(
             name=result.bottleneck.name,
             item_type="component" if result.bottleneck.item_type.value == "component" else "connection",
@@ -188,7 +205,6 @@ def _map_flow_result(result: ExecutionResult) -> FlowResultSchema:
             for item in result.trace
         ],
     )
-
 
 def _map_bundle_to_response(
     bundle: AnalysisBundle,

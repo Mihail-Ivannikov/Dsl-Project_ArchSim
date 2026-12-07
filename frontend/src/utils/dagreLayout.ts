@@ -70,10 +70,21 @@ export function buildLayoutedGraph(
   const edges: Edge[] = rawEdges.map((edge) => {
     const isBottleneck = edge.data.is_bottleneck;
     const isActive = edge.data.is_active_in_flow;
-    const strokeColor = isBottleneck ? "#ef4444" : isActive ? "#38bdf8" : "#475569";
-    const labelText = edge.data.network
+    const isAsync = Boolean(edge.data.is_async);
+    const isCached = Boolean(edge.data.is_cached);
+    const strokeColor = isBottleneck
+      ? "#ef4444"
+      : isAsync
+        ? "#a855f7"
+        : isCached && isActive
+          ? "#10b981"
+          : isActive
+            ? "#38bdf8"
+            : "#475569";
+    const baseLabel = edge.data.network
       ? `${edge.data.latency_ms}ms · ${edge.data.network}`
       : `${edge.data.latency_ms}ms`;
+    const labelText = isAsync ? `${baseLabel} · async` : baseLabel;
 
     return {
       id: edge.id,
@@ -85,7 +96,7 @@ export function buildLayoutedGraph(
       style: {
         stroke: strokeColor,
         strokeWidth: isBottleneck ? 3 : isActive ? 2.25 : 1.5,
-        strokeDasharray: isActive ? undefined : "5 5",
+        strokeDasharray: isAsync ? "6 4" : isActive ? undefined : "5 5",
       },
       labelStyle: {
         fill: isBottleneck ? "#fecaca" : isActive ? "#e0f2fe" : "#94a3b8",

@@ -1,3 +1,4 @@
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 from sla_flow.ast_nodes import (
     ArchitectureNode,
@@ -12,6 +13,8 @@ from sla_flow.exceptions import SLAExecutionError
 
 
 class GraphSerializer:
+    DEFAULT_AVAILABILITY_PCT = Decimal("99.9")
+
     def __init__(self, catalog: CloudCatalog | None = None) -> None:
         self.catalog = catalog if catalog is not None else CloudCatalog.default()
 
@@ -39,25 +42,38 @@ class GraphSerializer:
 
         active_nodes: set[str] = set()
         active_edges: set[str] = set()
+        async_edges: set[str] = set()
+        cached_edges: set[str] = set()
         bottleneck_node: str | None = None
         bottleneck_edge: str | None = None
 
         if active_result is not None:
-            active_nodes = {
-                item.name
-                for item in active_result.trace
-                if item.item_type == TraceItemType.COMPONENT
-            }
-            active_edges = {
-                item.name.strip()
-                for item in active_result.trace
-                if item.item_type == TraceItemType.CONNECTION
-            }
-
-            if active_result.bottleneck.item_type == TraceItemType.COMPONENT:
-                bottleneck_node = active_result.bottleneck.name.strip()
+            if active_result.active_nodes:
+                active_nodes = set(active_result.active_nodes)
             else:
-                bottleneck_edge = active_result.bottleneck.name.strip()
+                active_nodes = {
+                    self._strip_miss_suffix(item.name)
+                    for item in active_result.trace
+                    if item.item_type == TraceItemType.COMPONENT
+                }
+
+            if active_result.active_edges:
+                active_edges = set(active_result.active_edges)
+            else:
+                active_edges = {
+                    self._strip_miss_suffix(item.name)
+                    for item in active_result.trace
+                    if item.item_type == TraceItemType.CONNECTION
+                }
+
+            async_edges = set(active_result.async_edges)
+            cached_edges = set(active_result.cached_edges)
+
+            clean_bottleneck = self._strip_miss_suffix(active_result.bottleneck.name)
+            if active_result.bottleneck.item_type == TraceItemType.COMPONENT:
+                bottleneck_node = clean_bottleneck
+            else:
+                bottleneck_edge = clean_bottleneck
 
         nodes: list[dict[str, Any]] = []
         for node in ast.nodes:
@@ -81,7 +97,7 @@ class GraphSerializer:
             )
 
         edges = [
-            self._serialize_edge(conn, active_edges, bottleneck_edge)
+            self._serialize_edge(conn, active_edges, async_edges, cached_edges, bottleneck_edge)
             for conn in ast.connections
         ]
 
@@ -137,39 +153,44 @@ class GraphSerializer:
             latency_p50 = 0
             latency_p95 = 0
 
-        if cost_item is not None:
-            monthly_cost = float(cost_item.total_cost)
-            is_cost_override = cost_item.is_override
-        elif node.cost_override is not None:
-            monthly_cost = float(node.cost_override)
-            is_cost_override = True
-        else:
-            monthly_cost = 0.0
-            is_cost_override = False
+        base_avail = (
+            node.availability_override
+            if node.availability_override is not None
+            else (profile.availability_pct if profile is not None else self.DEFAULT_AVAILABILITY_PCT)
+        )
+        a_n = base_avail / Decimal("100")
+        eff_avail = ((Decimal("1") - (Decimal("1") - a_n) ** node.replicas) * Decimal("100")).quantize(
+            Decimal("0.0001"), rounding=ROUND_HALF_UP
+        )
 
-        node_name_clean = node.name.strip()
+        monthly_cost = float(cost_item.total_cost) if cost_item is not None else 0.0
+        is_cost_override = (
+            cost_item.is_override if cost_item is not None else (node.cost_override is not None)
+        )
 
         return {
-            "id": node_name_clean,
+            "id": node.name,
             "type": "cloudNode",
             "position": {"x": 0, "y": 0},
             "data": {
-                "label": node_name_clean,
+                "label": node.name,
                 "kind": "node",
                 "provider": provider,
                 "service": service,
                 "category": category,
                 "icon": icon,
                 "runtime": node.runtime,
-                "port": getattr(node, "port", None),
+                "port": node.port,
+                "replicas": node.replicas,
+                "availability_pct": float(eff_avail),
                 "specs": specs,
                 "storage_gb": node.storage_gb,
                 "monthly_cost": monthly_cost,
                 "is_cost_override": is_cost_override,
                 "latency_p50": latency_p50,
                 "latency_p95": latency_p95,
-                "is_active_in_flow": node_name_clean in active_nodes,
-                "is_bottleneck": node_name_clean == bottleneck_node,
+                "is_active_in_flow": node.name in active_nodes,
+                "is_bottleneck": node.name == bottleneck_node,
             },
         }
 
@@ -193,14 +214,13 @@ class GraphSerializer:
             dict[str, Any]: React Flow-compatible node dictionary.
         """
         monthly_cost = float(cost_item.total_cost) if cost_item is not None else 0.0
-        comp_name_clean = comp.name.strip()
 
         return {
-            "id": comp_name_clean,
+            "id": comp.name,
             "type": "cloudNode",
             "position": {"x": 0, "y": 0},
             "data": {
-                "label": comp_name_clean,
+                "label": comp.name,
                 "kind": "component",
                 "provider": "custom",
                 "service": "component",
@@ -208,14 +228,16 @@ class GraphSerializer:
                 "icon": "legacy-component",
                 "runtime": None,
                 "port": None,
+                "replicas": 1,
+                "availability_pct": 99.9,
                 "specs": "Legacy component",
                 "storage_gb": 0,
                 "monthly_cost": monthly_cost,
                 "is_cost_override": True,
                 "latency_p50": comp.latency,
                 "latency_p95": comp.latency,
-                "is_active_in_flow": comp_name_clean in active_nodes,
-                "is_bottleneck": comp_name_clean == bottleneck_node,
+                "is_active_in_flow": comp.name in active_nodes,
+                "is_bottleneck": comp.name == bottleneck_node,
             },
         }
 
@@ -223,6 +245,8 @@ class GraphSerializer:
         self,
         conn: ConnectionDefNode,
         active_edges: set[str],
+        async_edges: set[str],
+        cached_edges: set[str],
         bottleneck_edge: str | None
     ) -> dict[str, Any]:
         """
@@ -231,21 +255,21 @@ class GraphSerializer:
         Args:
             conn (ConnectionDefNode): Connection declaration from the AST.
             active_edges (set[str]): Edge labels traversed in the active flow.
+            async_edges (set[str]): Edge labels traversed asynchronously.
+            cached_edges (set[str]): Edge labels participating in cached steps.
             bottleneck_edge (str | None): Label of the bottleneck connection, if applicable.
 
         Returns:
             dict[str, Any]: React Flow-compatible edge dictionary.
         """
         latency_ms = self._resolve_connection_latency(conn)
-        src = conn.source.strip()
-        tgt = conn.target.strip()
-        edge_key = f"{src} -> {tgt}"
+        edge_key = f"{conn.source} -> {conn.target}"
         is_active = edge_key in active_edges
 
         return {
-            "id": f"{src}->{tgt}",
-            "source": src,
-            "target": tgt,
+            "id": f"{conn.source}->{conn.target}",
+            "source": conn.source,
+            "target": conn.target,
             "type": "smoothstep",
             "animated": is_active,
             "data": {
@@ -253,6 +277,8 @@ class GraphSerializer:
                 "latency_ms": latency_ms,
                 "is_active_in_flow": is_active,
                 "is_bottleneck": edge_key == bottleneck_edge,
+                "is_async": edge_key in async_edges,
+                "is_cached": edge_key in cached_edges,
             },
         }
 
@@ -281,3 +307,18 @@ class GraphSerializer:
         raise SLAExecutionError(
             f"Connection '{conn.source} -> {conn.target}' has neither latency nor network profile."
         )
+
+    @staticmethod
+    def _strip_miss_suffix(label: str) -> str:
+        """
+        Remove the ' [miss]' suffix from cached fallback trace item labels.
+
+        Args:
+            label (str): Trace item label.
+
+        Returns:
+            str: Underlying node or edge label.
+        """
+        if label.endswith(" [miss]"):
+            return label[:-7]
+        return label

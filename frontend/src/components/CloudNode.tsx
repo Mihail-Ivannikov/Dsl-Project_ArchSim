@@ -43,6 +43,11 @@ export const CloudNode: FC<NodeProps<CloudNodeViewData>> = ({ data }) => {
             {data.port !== null && (
               <span className="shrink-0 rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-300">
                 :{data.port}
+                {data.replicas !== undefined && data.replicas > 1 && (
+                <span className="shrink-0 rounded bg-purple-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-purple-300">
+                  ×{data.replicas}
+                </span>
+            )}
               </span>
             )}
           </div>

@@ -29,8 +29,19 @@ export function registerSlafLanguage(monaco: typeof Monaco): void {
     });
 
     monaco.languages.setMonarchTokensProvider(SLAF_LANGUAGE_ID, {
-      keywords: ["component", "node", "connection", "flow", "contract", "step"],
-      contractKeywords: ["SLA", "Budget", "max", "month"],
+      keywords: [
+        "component",
+        "node",
+        "connection",
+        "flow",
+        "contract",
+        "step",
+        "parallel",
+        "branch",
+        "async",
+        "cached",
+      ],
+      contractKeywords: ["SLA", "Budget", "Availability", "max", "min", "month"],
       attributes: [
         "provider",
         "service",
@@ -40,16 +51,23 @@ export function registerSlafLanguage(monaco: typeof Monaco): void {
         "latency",
         "cost",
         "network",
+        "replicas",
+        "availability",
+        "cache_hit",
+        "traffic",
+        "timeout",
+        "retries",
+        "payload",
       ],
       tokenizer: {
         root: [
           [/\/\/.*$/, "comment"],
           [/"[^"\r\n]*"/, "string"],
           [/->/, "operator.arrow"],
-          [/\$\/month\b/, "keyword.unit"],
-          [/\b\d+(?:\.\d+)?(?:ms|GB)\b/, "number.unit"],
+          [/(?:\$|M)\/month\b/, "keyword.unit"],
+          [/\b\d+(?:\.\d+)?(?:ms|GB|KB|%)/, "number.unit"],
           [/\b\d+(?:\.\d+)?\b/, "number"],
-          [/[$:/{}]/, "delimiter"],
+          [/[$:/{}%]/, "delimiter"],
           [
             /[a-zA-Z_][\w]*/,
             {
@@ -80,22 +98,51 @@ export function registerSlafLanguage(monaco: typeof Monaco): void {
         };
 
         const suggestions: Monaco.languages.CompletionItem[] = [
-          ...["node", "component", "connection", "flow", "contract", "step", "SLA", "Budget", "max", "month"].map(
-            (kw) => ({
-              label: kw,
-              kind: monaco.languages.CompletionItemKind.Keyword,
-              insertText: kw,
-              range,
-            })
-          ),
-          ...["provider", "service", "runtime", "port", "storage", "latency", "cost", "network"].map(
-            (attr) => ({
-              label: `${attr}:`,
-              kind: monaco.languages.CompletionItemKind.Property,
-              insertText: `${attr}: `,
-              range,
-            })
-          ),
+          ...[
+            "node",
+            "component",
+            "connection",
+            "flow",
+            "contract",
+            "step",
+            "parallel",
+            "branch",
+            "async",
+            "cached",
+            "SLA",
+            "Budget",
+            "Availability",
+            "max",
+            "min",
+            "month",
+          ].map((kw) => ({
+            label: kw,
+            kind: monaco.languages.CompletionItemKind.Keyword,
+            insertText: kw,
+            range,
+          })),
+          ...[
+            "provider",
+            "service",
+            "runtime",
+            "port",
+            "storage",
+            "latency",
+            "cost",
+            "network",
+            "replicas",
+            "availability",
+            "cache_hit",
+            "traffic",
+            "timeout",
+            "retries",
+            "payload",
+          ].map((attr) => ({
+            label: `${attr}:`,
+            kind: monaco.languages.CompletionItemKind.Property,
+            insertText: `${attr}: `,
+            range,
+          })),
         ];
 
         if (cachedCatalog) {
@@ -112,7 +159,7 @@ export function registerSlafLanguage(monaco: typeof Monaco): void {
                 label: `"${svcName}"`,
                 kind: monaco.languages.CompletionItemKind.Value,
                 insertText: `"${svcName}"`,
-                detail: `${provider.toUpperCase()} ${profile.category} ($${profile.monthly_base_cost}/mo)`,
+                detail: `${provider.toUpperCase()} ${profile.category} ($${profile.monthly_base_cost}/mo · ${profile.availability_pct}% SLA)`,
                 range,
               });
             }
@@ -122,7 +169,7 @@ export function registerSlafLanguage(monaco: typeof Monaco): void {
               label: `"${netName}"`,
               kind: monaco.languages.CompletionItemKind.Value,
               insertText: `"${netName}"`,
-              detail: `Network (${net.latency_ms}ms) - ${net.description}`,
+              detail: `Network (${net.latency_ms}ms · $${net.egress_cost_per_gb}/GB) - ${net.description}`,
               range,
             });
           }

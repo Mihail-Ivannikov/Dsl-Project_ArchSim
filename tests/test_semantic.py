@@ -469,3 +469,62 @@ def test_semantic_injected_custom_catalog() -> None:
     """
     ast = parse_source(source)
     SemanticAnalyzer(catalog=custom_catalog).analyze(ast)
+
+def test_semantic_v3_validates_replicas_cache_hit_availability_and_parallel() -> None:
+    source = """
+    node Web {
+        provider: "aws"
+        service:  "ec2-t3.small"
+        replicas: 0
+        availability: 105%
+        cache_hit: 1.5
+    }
+    node Cache {
+        provider: "aws"
+        service:  "elasticache-redis-cache.t3.micro"
+    }
+    node DB {
+        provider: "aws"
+        service:  "rds-postgres-db.t3.micro"
+    }
+    connection Web -> Cache { network: "vpc-internal" }
+
+    flow BrokenV3 {
+        contract Availability min 0%
+        parallel {
+            branch {
+                cached step Web -> Cache -> DB { cache_hit: 2.0 timeout: 0ms }
+            }
+        }
+    }
+    """
+    ast = parse_source(source)
+
+    with pytest.raises(SLAErrorCollection) as exc_info:
+        SemanticAnalyzer().analyze(ast)
+
+    messages = [e.message for e in exc_info.value.errors]
+    assert any("replicas must be at least 1" in m for m in messages)
+    assert any("availability must be in (0, 100]" in m for m in messages)
+    assert any("cache_hit must be between 0 and 1" in m for m in messages)
+    assert any("Availability min must be in (0, 100]" in m for m in messages)
+    assert any("Parallel block must contain at least 2 concurrent branches" in m for m in messages)
+    assert any("timeout must be greater than zero" in m for m in messages)
+    assert any("undeclared origin connection 'Web -> DB' or 'Cache -> DB'" in m for m in messages)
+
+
+def test_semantic_v3_read_through_cached_step_passes() -> None:
+    source = """
+    node App   { provider: "aws" service: "ec2-t3.small" }
+    node Cache { provider: "aws" service: "elasticache-redis-cache.t3.micro" }
+    node DB    { provider: "aws" service: "rds-postgres-db.t3.micro" }
+    connection App -> Cache { network: "vpc-internal" }
+    connection Cache -> DB  { network: "vpc-internal" }
+
+    flow ReadThrough {
+        contract SLA max 100ms
+        cached step App -> Cache -> DB { cache_hit: 0.80 }
+    }
+    """
+    ast = parse_source(source)
+    assert SemanticAnalyzer().analyze(ast) is ast

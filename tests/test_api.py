@@ -193,7 +193,7 @@ def test_analyze_flow_filter_selects_target_flow(client: TestClient) -> None:
 
 
 def test_analyze_lexical_error_accumulation_returns_422(client: TestClient) -> None:
-    response = client.post("/api/analyze", json={"source": "component A # B %"})
+    response = client.post("/api/analyze", json={"source": "component A # B @"})
 
     assert response.status_code == 422
     data = response.json()
@@ -308,3 +308,66 @@ def test_custom_catalog_injection() -> None:
     assert data["cost"]["total_monthly_cost"] == 198.0
     assert data["flows"][0]["total_latency"] == 26
     assert data["is_compliant"] is True
+
+
+
+def test_analyze_v3_parallel_cached_async_availability_and_traffic(client: TestClient) -> None:
+    source = """
+    node GW {
+        provider: "aws"
+        service:  "api-gateway-http"
+    }
+    node App {
+        provider: "aws"
+        service:  "ec2-t3.small"
+        replicas: 2
+    }
+    node Cache {
+        provider: "aws"
+        service:  "elasticache-redis-cache.t3.micro"
+        replicas: 2
+    }
+    node DB {
+        provider: "aws"
+        service:  "rds-postgres-db.t3.micro"
+        replicas: 2
+        storage:  50GB
+    }
+    node Queue {
+        provider: "aws"
+        service:  "sqs-standard"
+    }
+
+    connection GW -> App    { network: "public-to-vpc" }
+    connection App -> Cache { network: "vpc-internal" }
+    connection App -> DB    { network: "vpc-internal" }
+    connection App -> Queue { network: "queue-async-handoff" }
+
+    flow CheckoutV3 {
+        contract SLA max 120ms
+        contract Budget max 150$/month
+        contract Availability min 99.9%
+        traffic: 10M/month
+
+        step GW -> App { payload: 10KB }
+        parallel {
+            branch {
+                cached step App -> Cache -> DB { cache_hit: 0.85 }
+            }
+            branch {
+                async step App -> Queue { payload: 4KB }
+            }
+        }
+    }
+    """
+    res = client.post("/api/analyze", json={"source": source, "percentile": "p95"})
+    assert res.status_code == 200
+    data = res.json()
+
+    assert data["is_compliant"] is True
+    assert data["cost"]["total_request_cost"] > 0
+    assert data["cost"]["total_egress_cost"] > 0
+    flow = data["flows"][0]
+    assert flow["is_availability_met"] is True
+    assert flow["async_lag_ms"] == 19
+    assert flow["cold_miss_latency_p95"] > flow["total_latency"]

@@ -507,3 +507,134 @@ def test_engine_v2_unvalidated_network_and_node_guards(engine: ExecutionEngine) 
     with pytest.raises(SLAExecutionError) as exc_conn:
         engine.evaluate(no_conn_attr_ast, "F1")
     assert "neither latency nor network profile" in str(exc_conn.value)
+
+
+
+def test_engine_v3_parallel_critical_path_bottleneck_isolation(engine: ExecutionEngine) -> None:
+    source = """
+    component Gateway     { latency: 10ms }
+    component SlowSibling { latency: 28ms }
+    component FastA       { latency: 15ms }
+    component FastB       { latency: 15ms }
+    component FastC       { latency: 20ms }
+
+    connection Gateway -> SlowSibling { latency: 2ms }
+    connection Gateway -> FastA       { latency: 5ms }
+    connection FastA -> FastB         { latency: 5ms }
+    connection FastB -> FastC         { latency: 5ms }
+
+    flow FanOut {
+        contract SLA max 100ms
+        parallel {
+            branch {
+                step Gateway -> SlowSibling
+            }
+            branch {
+                step Gateway -> FastA
+                step FastA -> FastB
+                step FastB -> FastC
+            }
+        }
+    }
+    """
+    ast = compile_source(source)
+    result = engine.evaluate(ast, "FanOut")
+
+    # Branch 1 = 30ms (contains 28ms SlowSibling); Branch 2 = 65ms (max item FastC = 20ms)
+    assert result.total_latency == 75
+    assert sum(t.latency for t in result.trace) == result.total_latency
+    assert result.bottleneck == TraceItem(name="FastC", item_type=TraceItemType.COMPONENT, latency=20)
+    assert "SlowSibling" in result.active_nodes
+    assert "Gateway -> SlowSibling" in result.active_edges
+
+
+def test_engine_v3_cached_step_trace_sum_and_cold_miss(engine: ExecutionEngine) -> None:
+    source = """
+    component App   { latency: 10ms }
+    component Redis { latency: 4ms }
+    component DB    { latency: 40ms }
+
+    connection App -> Redis { latency: 1ms }
+    connection App -> DB    { latency: 5ms }
+
+    flow CachedLookup {
+        contract SLA max 50ms
+        cached step App -> Redis -> DB { cache_hit: 0.85 }
+    }
+    """
+    ast = compile_source(source)
+    result = engine.evaluate(ast, "CachedLookup")
+
+    # 10 (App) + 5 (hit: 1+4) + round(0.15 * 45 = 6.75 -> 7) = 22ms
+    assert result.total_latency == 22
+    assert sum(t.latency for t in result.trace) == 22
+    # Cold miss (h=0): 10 + 5 + 45 = 60ms
+    assert result.cold_miss_latency_p95 == 60
+    assert result.is_sla_met is True
+
+
+def test_engine_v3_pure_async_flow_non_empty_trace_and_isolation(engine: ExecutionEngine) -> None:
+    source = """
+    node API {
+        cost: 10$/month
+        latency: 10ms
+        availability: 99.9%
+    }
+    node Worker {
+        cost: 10$/month
+        latency: 500ms
+        availability: 90%
+    }
+    connection API -> Worker { latency: 5ms }
+
+    flow FireAndForget {
+        contract SLA max 50ms
+        contract Availability min 99.5%
+        async step API -> Worker
+    }
+    """
+    ast = compile_source(source)
+    result = engine.evaluate(ast, "FireAndForget")
+
+    assert result.total_latency == 10
+    assert result.async_lag_ms == 505
+    assert result.is_sla_met is True
+    assert result.trace == [TraceItem(name="API", item_type=TraceItemType.COMPONENT, latency=10)]
+    assert result.bottleneck == TraceItem(name="API", item_type=TraceItemType.COMPONENT, latency=10)
+    assert result.availability_pct == Decimal("99.9000")
+    assert result.is_availability_met is True
+    assert result.is_compliant is True
+    assert "API -> Worker" in result.async_edges
+
+
+def test_engine_v3_composite_availability_and_replica_redundancy(engine: ExecutionEngine) -> None:
+    source_spof = """
+    node Web {
+        provider: "aws"
+        service:  "ec2-t3.small"
+        replicas: 2
+    }
+    node DB {
+        provider: "aws"
+        service:  "rds-postgres-db.t3.micro"
+        replicas: 1
+    }
+    connection Web -> DB { network: "vpc-internal" }
+
+    flow Read {
+        contract Availability min 99.99%
+        step Web -> DB
+    }
+    """
+    res_spof = engine.evaluate(compile_source(source_spof), "Read")
+    assert res_spof.availability_pct == Decimal("99.4975")
+    assert res_spof.downtime_minutes_per_month == Decimal("217.07")
+    assert res_spof.is_availability_met is False
+    assert res_spof.is_compliant is False
+
+    source_ha = source_spof.replace("replicas: 1", "replicas: 2")
+    res_ha = engine.evaluate(compile_source(source_ha), "Read")
+    assert res_ha.availability_pct == Decimal("99.9950")
+    assert res_ha.downtime_minutes_per_month == Decimal("2.16")
+    assert res_ha.is_availability_met is True
+    assert res_ha.is_compliant is True

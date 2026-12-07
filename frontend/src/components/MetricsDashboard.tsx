@@ -6,6 +6,7 @@ import {
   DollarSign,
   Flame,
   PanelRightClose,
+  ShieldCheck,
   XCircle,
 } from "lucide-react";
 import type { AnalyzeResponse, FlowResult, Percentile } from "../types/analysis";
@@ -29,6 +30,7 @@ interface GaugeProps {
   deltaText: string | null;
   subText: string;
   icon: ReactElement;
+  higherIsBetter?: boolean;
 }
 
 const MetricGauge: FC<GaugeProps> = ({
@@ -40,13 +42,16 @@ const MetricGauge: FC<GaugeProps> = ({
   deltaText,
   subText,
   icon,
+  higherIsBetter = false,
 }) => {
   const clampedPct = Math.min(100, Math.max(0, Math.round(ratio * 100)));
   const barColor = !passed
     ? "bg-red-500"
-    : ratio >= 0.8
-      ? "bg-amber-400"
-      : "bg-emerald-500";
+    : higherIsBetter
+      ? "bg-emerald-500"
+      : ratio >= 0.8
+        ? "bg-amber-400"
+        : "bg-emerald-500";
 
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-3">
@@ -98,6 +103,12 @@ export const MetricsDashboard: FC<MetricsDashboardProps> = ({
     availableFlows.length > 0
       ? availableFlows
       : analysis?.flows.map((f) => f.flow_name) ?? [];
+
+  const activeColdMiss = activeFlow
+    ? activeFlow.evaluated_percentile === "p50"
+      ? activeFlow.cold_miss_latency_p50
+      : activeFlow.cold_miss_latency_p95
+    : 0;
 
   let cumulative = 0;
 
@@ -244,6 +255,57 @@ export const MetricsDashboard: FC<MetricsDashboardProps> = ({
                   </div>
                 )}
 
+                {activeFlow.min_availability_pct !== null && activeFlow.is_availability_met !== null ? (
+                  <MetricGauge
+                    label="Composite Availability"
+                    currentText={`${activeFlow.availability_pct.toFixed(3)}%`}
+                    limitText={`${activeFlow.min_availability_pct}% min`}
+                    ratio={Math.min(1, activeFlow.availability_pct / 100)}
+                    passed={activeFlow.is_availability_met}
+                    higherIsBetter
+                    deltaText={
+                      activeFlow.is_availability_met
+                        ? null
+                        : `~${activeFlow.downtime_minutes_per_month.toFixed(1)}m/mo down`
+                    }
+                    subText={`Est. downtime: ${activeFlow.downtime_minutes_per_month.toFixed(2)} min/mo`}
+                    icon={<ShieldCheck className="h-3.5 w-3.5 text-purple-400" />}
+                  />
+                ) : (
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3 text-xs text-slate-400">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-300">Composite Availability</span>
+                      <span className="font-mono font-semibold text-purple-300">
+                        {activeFlow.availability_pct.toFixed(3)}%
+                      </span>
+                    </div>
+                    <div className="mt-1 font-mono text-[11px] text-slate-400">
+                      ~{activeFlow.downtime_minutes_per_month.toFixed(2)} min/mo est. downtime
+                    </div>
+                  </div>
+                )}
+
+                {(activeColdMiss > activeFlow.total_latency || activeFlow.async_lag_ms > 0) && (
+                  <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                    {activeColdMiss > activeFlow.total_latency && (
+                      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-amber-200">
+                        <div className="font-sans text-[10px] font-semibold uppercase text-amber-300">
+                          Cold-Miss (0% hit)
+                        </div>
+                        <div className="mt-0.5 font-bold">{activeColdMiss}ms</div>
+                      </div>
+                    )}
+                    {activeFlow.async_lag_ms > 0 && (
+                      <div className="rounded-lg border border-purple-500/30 bg-purple-500/10 p-2 text-purple-200">
+                        <div className="font-sans text-[10px] font-semibold uppercase text-purple-300">
+                          Async Lag
+                        </div>
+                        <div className="mt-0.5 font-bold">{activeFlow.async_lag_ms}ms</div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-red-300">
                     <Flame className="h-3.5 w-3.5" />
@@ -314,37 +376,75 @@ export const MetricsDashboard: FC<MetricsDashboardProps> = ({
               {analysis.cost.items.length === 0 ? (
                 <div className="text-xs text-slate-500">No provisioned resources.</div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left font-mono text-[11px]">
-                    <thead>
-                      <tr className="border-b border-slate-800 text-slate-400">
-                        <th className="pb-1.5 font-semibold">Node</th>
-                        <th className="pb-1.5 font-semibold">Service</th>
-                        <th className="pb-1.5 text-right font-semibold">Cost</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/70">
-                      {analysis.cost.items.map((item) => (
-                        <tr key={item.node_name}>
-                          <td className="py-1.5 pr-2 font-semibold text-slate-200">
-                            {item.node_name}
-                          </td>
-                          <td className="py-1.5 pr-2 text-slate-400">
-                            <div>{item.service}</div>
-                            {item.storage_gb > 0 && (
-                              <div className="text-[10px] text-slate-500">
-                                +{item.storage_gb}GB (${item.storage_cost.toFixed(2)})
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-1.5 text-right font-semibold text-emerald-300">
-                            ${item.total_cost.toFixed(2)}
-                          </td>
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left font-mono text-[11px]">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400">
+                          <th className="pb-1.5 font-semibold">Node</th>
+                          <th className="pb-1.5 font-semibold">Service</th>
+                          <th className="pb-1.5 text-right font-semibold">Cost</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        {analysis.cost.items.map((item) => (
+                          <tr key={item.node_name}>
+                            <td className="py-1.5 pr-2 font-semibold text-slate-200">
+                              <span>{item.node_name}</span>
+                              {item.replicas > 1 && (
+                                <span className="ml-1 rounded bg-purple-500/20 px-1 py-0.5 text-[9px] text-purple-300">
+                                  ×{item.replicas}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-1.5 pr-2 text-slate-400">
+                              <div>{item.service}</div>
+                              {item.storage_gb > 0 && (
+                                <div className="text-[10px] text-slate-500">
+                                  +{item.storage_gb}GB (${item.storage_cost.toFixed(2)})
+                                </div>
+                              )}
+                              {item.request_cost > 0 && (
+                                <div className="text-[10px] text-sky-400/80">
+                                  +req (${item.request_cost.toFixed(2)})
+                                </div>
+                              )}
+                              {item.egress_cost > 0 && (
+                                <div className="text-[10px] text-amber-400/80">
+                                  +egress (${item.egress_cost.toFixed(2)})
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-1.5 text-right font-semibold text-emerald-300">
+                              ${item.total_cost.toFixed(2)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {(analysis.cost.total_request_cost > 0 || analysis.cost.total_egress_cost > 0) && (
+                    <div className="mt-2 space-y-0.5 border-t border-slate-800 pt-2 font-mono text-[10px] text-slate-400">
+                      {analysis.cost.total_request_cost > 0 && (
+                        <div className="flex justify-between">
+                          <span>Request Fees</span>
+                          <span className="text-sky-300">
+                            ${analysis.cost.total_request_cost.toFixed(2)}/mo
+                          </span>
+                        </div>
+                      )}
+                      {analysis.cost.total_egress_cost > 0 && (
+                        <div className="flex justify-between">
+                          <span>Network Egress</span>
+                          <span className="text-amber-300">
+                            ${analysis.cost.total_egress_cost.toFixed(2)}/mo
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </>

@@ -29,12 +29,17 @@ export interface CostBreakdownItem {
   storage_cost: number;
   total_cost: number;
   is_override: boolean;
+  replicas: number;
+  request_cost: number;
+  egress_cost: number;
 }
 
 export interface CostSummary {
   total_monthly_cost: number;
   most_expensive_node: CostBreakdownItem | null;
   items: CostBreakdownItem[];
+  total_request_cost: number;
+  total_egress_cost: number;
 }
 
 export interface FlowResult {
@@ -51,6 +56,14 @@ export interface FlowResult {
   is_compliant: boolean;
   bottleneck: TraceItem;
   trace: TraceItem[];
+  cold_miss_latency_p50: number;
+  cold_miss_latency_p95: number;
+  async_lag_ms: number;
+  availability_pct: number;
+  min_availability_pct: number | null;
+  is_availability_met: boolean | null;
+  downtime_minutes_per_month: number;
+  traffic_millions: number;
 }
 
 export interface GraphPosition {
@@ -67,6 +80,8 @@ export interface GraphNodeData {
   icon: string;
   runtime: string | null;
   port?: number | null;
+  replicas?: number;
+  availability_pct?: number;
   specs: string;
   storage_gb: number;
   monthly_cost: number;
@@ -89,6 +104,8 @@ export interface GraphEdgeData {
   latency_ms: number;
   is_active_in_flow: boolean;
   is_bottleneck: boolean;
+  is_async?: boolean;
+  is_cached?: boolean;
 }
 
 export interface GraphEdgePayload {

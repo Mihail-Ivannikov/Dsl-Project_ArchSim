@@ -1,10 +1,16 @@
 from decimal import Decimal
 from sla_flow.ast_nodes import (
     ArchitectureNode,
+    AsyncStepNode,
+    CachedStepNode,
     ComponentDefNode,
     ConnectionDefNode,
     FlowDefNode,
-    NodeDefNode
+    FlowItem,
+    NodeDefNode,
+    ParallelBlockNode,
+    SimpleStep,
+    StepNode
 )
 from sla_flow.catalog import CloudCatalog
 from sla_flow.exceptions import SLAErrorCollection, SLASemanticError
@@ -110,6 +116,28 @@ class SemanticAnalyzer:
                     node.line, node.column
                 ))
 
+            if node.replicas < 1:
+                self.errors.append(SLASemanticError(
+                    f"Node '{node.name}' replicas must be at least 1 (got {node.replicas}).",
+                    node.line, node.column
+                ))
+
+            if node.availability_override is not None:
+                avail = node.availability_override
+                if not avail.is_finite() or avail <= Decimal("0") or avail > Decimal("100"):
+                    self.errors.append(SLASemanticError(
+                        f"Node '{node.name}' availability must be in (0, 100] (got {avail}%).",
+                        node.line, node.column
+                    ))
+
+            if node.cache_hit is not None:
+                hit = node.cache_hit
+                if not hit.is_finite() or hit < Decimal("0") or hit > Decimal("1"):
+                    self.errors.append(SLASemanticError(
+                        f"Node '{node.name}' cache_hit must be between 0 and 1 (got {hit}).",
+                        node.line, node.column
+                    ))
+
             if node.cost_override is not None:
                 if not node.cost_override.is_finite() or node.cost_override < Decimal("0"):
                     self.errors.append(SLASemanticError(
@@ -211,7 +239,7 @@ class SemanticAnalyzer:
 
     def _register_and_validate_flows(self, flows: list[FlowDefNode]) -> None:
         """
-        Register flows, validate SLA and Budget contracts, and ensure step referential integrity.
+        Register flows, validate SLA/Budget/Availability contracts, traffic, and flow item integrity.
 
         Args:
             flows (list[FlowDefNode]): Flow declarations from the AST.
@@ -225,9 +253,13 @@ class SemanticAnalyzer:
             else:
                 self.flows[flow.name] = flow
 
-            if flow.sla_contract is None and flow.budget_contract is None:
+            if (
+                flow.sla_contract is None
+                and flow.budget_contract is None
+                and flow.availability_contract is None
+            ):
                 self.errors.append(SLASemanticError(
-                    f"Flow '{flow.name}' must declare at least one contract (SLA or Budget).",
+                    f"Flow '{flow.name}' must declare at least one contract (SLA, Budget, or Availability).",
                     flow.line, flow.column
                 ))
 
@@ -245,26 +277,139 @@ class SemanticAnalyzer:
                         budget.line, budget.column
                     ))
 
-            for step in flow.steps:
-                source_exists = step.source in self.symbols
-                target_exists = step.target in self.symbols
-
-                if not source_exists:
+            if flow.availability_contract is not None:
+                avail_contract = flow.availability_contract
+                pct = avail_contract.min_availability_pct
+                if not pct.is_finite() or pct <= Decimal("0") or pct > Decimal("100"):
                     self.errors.append(SLASemanticError(
-                        f"Step references undeclared source component '{step.source}'.",
+                        f"Flow '{flow.name}' Availability min must be in (0, 100] (got {pct}%).",
+                        avail_contract.line, avail_contract.column
+                    ))
+
+            if not flow.traffic_millions.is_finite() or flow.traffic_millions < Decimal("0"):
+                self.errors.append(SLASemanticError(
+                    f"Flow '{flow.name}' traffic cannot be negative or non-finite ({flow.traffic_millions}).",
+                    flow.line, flow.column
+                ))
+
+            for item in flow.items:
+                self._validate_flow_item(item)
+
+    def _validate_flow_item(self, item: FlowItem) -> None:
+        """
+        Validate a single flow item (sync step, async step, cached step, or parallel block).
+
+        Args:
+            item (FlowItem): Executable AST item inside a flow.
+        """
+        if isinstance(item, ParallelBlockNode):
+            if len(item.branches) < 2:
+                self.errors.append(SLASemanticError(
+                    "Parallel block must contain at least 2 concurrent branches.",
+                    item.line, item.column
+                ))
+            for branch in item.branches:
+                if not branch.steps:
+                    self.errors.append(SLASemanticError(
+                        "Parallel branch must contain at least one step.",
+                        branch.line, branch.column
+                    ))
+                for step in branch.steps:
+                    self._validate_simple_step(step)
+            return
+
+        self._validate_simple_step(item)
+
+    def _validate_simple_step(self, step: SimpleStep) -> None:
+        """
+        Validate endpoints, connection existence (with cascading suppression), and step options.
+
+        Args:
+            step (SimpleStep): Sync, async, or cached step AST node.
+        """
+        if step.timeout_ms is not None and step.timeout_ms <= 0:
+            self.errors.append(SLASemanticError(
+                f"Step timeout must be greater than zero (got {step.timeout_ms}ms).",
+                step.line, step.column
+            ))
+
+        if step.retries < 0:
+            self.errors.append(SLASemanticError(
+                f"Step retries cannot be negative (got {step.retries}).",
+                step.line, step.column
+            ))
+
+        if step.payload_kb < 0:
+            self.errors.append(SLASemanticError(
+                f"Step payload cannot be negative (got {step.payload_kb}KB).",
+                step.line, step.column
+            ))
+
+        if isinstance(step, CachedStepNode):
+            if step.cache_hit is not None:
+                hit = step.cache_hit
+                if not hit.is_finite() or hit < Decimal("0") or hit > Decimal("1"):
+                    self.errors.append(SLASemanticError(
+                        f"Cached step cache_hit must be between 0 and 1 (got {hit}).",
                         step.line, step.column
                     ))
 
-                if not target_exists:
+            source_exists = step.source in self.symbols
+            cache_exists = step.cache in self.symbols
+            target_exists = step.target in self.symbols
+
+            if not source_exists:
+                self.errors.append(SLASemanticError(
+                    f"Step references undeclared source component '{step.source}'.",
+                    step.line, step.column
+                ))
+            if not cache_exists:
+                self.errors.append(SLASemanticError(
+                    f"Cached step references undeclared cache component '{step.cache}'.",
+                    step.line, step.column
+                ))
+            if not target_exists:
+                self.errors.append(SLASemanticError(
+                    f"Step references undeclared target component '{step.target}'.",
+                    step.line, step.column
+                ))
+
+            if source_exists and cache_exists and (step.source, step.cache) not in self.connections:
+                self.errors.append(SLASemanticError(
+                    f"Flow step relies on undeclared connection '{step.source} -> {step.cache}'.",
+                    step.line, step.column
+                ))
+
+            if source_exists and cache_exists and target_exists:
+                has_cache_aside = (step.source, step.target) in self.connections
+                has_read_through = (step.cache, step.target) in self.connections
+                if not has_cache_aside and not has_read_through:
                     self.errors.append(SLASemanticError(
-                        f"Step references undeclared target component '{step.target}'.",
+                        f"Cached step relies on undeclared origin connection "
+                        f"'{step.source} -> {step.target}' or '{step.cache} -> {step.target}'.",
                         step.line, step.column
                     ))
+            return
 
-                if source_exists and target_exists:
-                    conn_key = (step.source, step.target)
-                    if conn_key not in self.connections:
-                        self.errors.append(SLASemanticError(
-                            f"Flow step relies on undeclared connection '{step.source} -> {step.target}'.",
-                            step.line, step.column
-                        ))
+        source_exists = step.source in self.symbols
+        target_exists = step.target in self.symbols
+
+        if not source_exists:
+            self.errors.append(SLASemanticError(
+                f"Step references undeclared source component '{step.source}'.",
+                step.line, step.column
+            ))
+
+        if not target_exists:
+            self.errors.append(SLASemanticError(
+                f"Step references undeclared target component '{step.target}'.",
+                step.line, step.column
+            ))
+
+        if source_exists and target_exists:
+            conn_key = (step.source, step.target)
+            if conn_key not in self.connections:
+                self.errors.append(SLASemanticError(
+                    f"Flow step relies on undeclared connection '{step.source} -> {step.target}'.",
+                    step.line, step.column
+                ))

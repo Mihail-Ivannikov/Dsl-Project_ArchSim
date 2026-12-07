@@ -3,32 +3,33 @@ from typing import Any, Callable
 from sla_flow.tokens import Token, TokenType
 from sla_flow.ast_nodes import (
     ArchitectureNode,
+    AsyncStepNode,
+    AvailabilityContractNode,
     BudgetContractNode,
+    CachedStepNode,
     ComponentDefNode,
     ConnectionDefNode,
     ContractNode,
     FlowDefNode,
+    FlowItem,
     NodeDefNode,
+    ParallelBlockNode,
+    ParallelBranchNode,
+    SimpleStep,
     StepNode
 )
 from sla_flow.exceptions import SLASyntaxError
 
 
 class Parser:
+    SIMPLE_STEP_STARTERS = {TokenType.STEP, TokenType.ASYNC, TokenType.CACHED}
+    FLOW_ITEM_STARTERS = {TokenType.STEP, TokenType.ASYNC, TokenType.CACHED, TokenType.PARALLEL}
+
     def __init__(self) -> None:
         self.tokens: list[Token] = []
         self.pos: int = 0
         self.current_token: Token | None = None
-    def _parse_port_attr(self) -> int:
-        """
-        Parse a TCP/UDP port attribute value (<int>).
 
-        Returns:
-            int: Port number.
-        """
-        val_token = self._consume(TokenType.NUMBER, error_message="Expected integer value for port.")
-        return self._parse_int(val_token, "port")
-    
     def parse(self, tokens: list[Token]) -> ArchitectureNode:
         """
         Construct an Abstract Syntax Tree from a stream of Tokens.
@@ -160,7 +161,7 @@ class Parser:
 
     def _parse_decimal(self, token: Token, field_name: str) -> Decimal:
         """
-        Convert a NUMBER token lexeme into an exact Decimal value.
+        Convert a NUMBER token lexeme into an exact finite Decimal value.
 
         Args:
             token (Token): The NUMBER token to parse.
@@ -222,6 +223,48 @@ class Parser:
         self._consume(TokenType.IDENTIFIER, expected_lexeme="GB", error_message="Expected storage unit 'GB'.")
         return storage_gb
 
+    def _parse_port_attr(self) -> int:
+        """
+        Parse a TCP/UDP port attribute value (<int>).
+
+        Returns:
+            int: Port number.
+        """
+        val_token = self._consume(TokenType.NUMBER, error_message="Expected integer value for port.")
+        return self._parse_int(val_token, "port")
+
+    def _parse_replicas_attr(self) -> int:
+        """
+        Parse a node replica count attribute value (<int>).
+
+        Returns:
+            int: Replica count.
+        """
+        val_token = self._consume(TokenType.NUMBER, error_message="Expected integer value for replicas.")
+        return self._parse_int(val_token, "replicas")
+
+    def _parse_availability_attr(self) -> Decimal:
+        """
+        Parse a percentage availability attribute value (<decimal>%).
+
+        Returns:
+            Decimal: Availability percentage.
+        """
+        val_token = self._consume(TokenType.NUMBER, error_message="Expected numeric value for availability.")
+        pct = self._parse_decimal(val_token, "availability")
+        self._consume(TokenType.PERCENT, error_message="Expected '%' after availability value.")
+        return pct
+
+    def _parse_cache_hit_attr(self) -> Decimal:
+        """
+        Parse a cache hit ratio attribute value (<decimal>).
+
+        Returns:
+            Decimal: Cache hit ratio.
+        """
+        val_token = self._consume(TokenType.NUMBER, error_message="Expected numeric value for cache_hit.")
+        return self._parse_decimal(val_token, "cache_hit")
+
     def _parse_cost_attr(self) -> Decimal:
         """
         Parse a monthly cost attribute value (<decimal>$/month).
@@ -235,6 +278,40 @@ class Parser:
         self._consume(TokenType.SLASH, error_message="Expected '/' after '$'.")
         self._consume(TokenType.MONTH, error_message="Expected 'month' after '/'.")
         return cost
+
+    def _parse_timeout_opt(self) -> int:
+        """
+        Parse a step timeout option (<int>ms).
+
+        Returns:
+            int: Timeout in milliseconds.
+        """
+        val_token = self._consume(TokenType.NUMBER, error_message="Expected integer value for timeout.")
+        timeout = self._parse_int(val_token, "timeout")
+        self._consume(TokenType.IDENTIFIER, expected_lexeme="ms", error_message="Expected time unit 'ms'.")
+        return timeout
+
+    def _parse_retries_opt(self) -> int:
+        """
+        Parse a step retry count option (<int>).
+
+        Returns:
+            int: Retry count.
+        """
+        val_token = self._consume(TokenType.NUMBER, error_message="Expected integer value for retries.")
+        return self._parse_int(val_token, "retries")
+
+    def _parse_payload_opt(self) -> int:
+        """
+        Parse a step payload size option (<int>KB).
+
+        Returns:
+            int: Payload size in kilobytes.
+        """
+        val_token = self._consume(TokenType.NUMBER, error_message="Expected integer value for payload.")
+        payload = self._parse_int(val_token, "payload")
+        self._consume(TokenType.IDENTIFIER, expected_lexeme="KB", error_message="Expected payload unit 'KB'.")
+        return payload
 
     def _parse_component(self) -> ComponentDefNode:
         """
@@ -278,10 +355,13 @@ class Parser:
             "provider": self._parse_string_attr,
             "service": self._parse_string_attr,
             "runtime": self._parse_string_attr,
+            "port": self._parse_port_attr,
             "storage": self._parse_storage_attr,
             "latency": self._parse_latency_attr,
             "cost": self._parse_cost_attr,
-            "port": self._parse_port_attr,
+            "replicas": self._parse_replicas_attr,
+            "availability": self._parse_availability_attr,
+            "cache_hit": self._parse_cache_hit_attr,
         }
 
         attrs: dict[str, Any] = {}
@@ -323,10 +403,13 @@ class Parser:
             provider=attrs.get("provider"),
             service=attrs.get("service"),
             runtime=attrs.get("runtime"),
+            port=attrs.get("port"),
             storage_gb=attrs.get("storage", 0),
             latency_override=attrs.get("latency"),
             cost_override=attrs.get("cost"),
-            port=attrs.get("port")
+            replicas=attrs.get("replicas", 1),
+            availability_override=attrs.get("availability"),
+            cache_hit=attrs.get("cache_hit"),
         )
 
     def _parse_connection(self) -> ConnectionDefNode:
@@ -379,13 +462,13 @@ class Parser:
 
     def _parse_flow(self) -> FlowDefNode:
         """
-        Parse a flow declaration block, one or more contracts, and sequential steps.
+        Parse a flow declaration block, contracts, optional traffic header, and executable items.
 
         Returns:
             FlowDefNode: Parsed flow AST node.
 
         Raises:
-            SLASyntaxError: If contracts are duplicated/missing, steps are empty, or syntax is invalid.
+            SLASyntaxError: If contracts are duplicated/missing, items are empty, or syntax is invalid.
         """
         start_token = self._consume(TokenType.FLOW)
         name_token = self._consume(TokenType.IDENTIFIER, error_message="Expected flow name.")
@@ -393,44 +476,79 @@ class Parser:
 
         sla_contract: ContractNode | None = None
         budget_contract: BudgetContractNode | None = None
+        availability_contract: AvailabilityContractNode | None = None
+        traffic_millions: Decimal | None = None
 
-        while self.current_token is not None and self.current_token.type_ == TokenType.CONTRACT:
-            contract_start = self._consume(TokenType.CONTRACT)
-            if self.current_token is not None and self.current_token.type_ == TokenType.SLA:
-                if sla_contract is not None:
+        while self.current_token is not None and (
+            self.current_token.type_ == TokenType.CONTRACT
+            or (self.current_token.type_ == TokenType.IDENTIFIER and self.current_token.lexeme == "traffic")
+        ):
+            if self.current_token.type_ == TokenType.CONTRACT:
+                contract_start = self._consume(TokenType.CONTRACT)
+                if self.current_token is not None and self.current_token.type_ == TokenType.SLA:
+                    if sla_contract is not None:
+                        raise SLASyntaxError(
+                            "Duplicate SLA contract in flow.",
+                            contract_start.line,
+                            contract_start.column
+                        )
+                    sla_contract = self._parse_sla_contract(contract_start)
+                elif self.current_token is not None and self.current_token.type_ == TokenType.BUDGET:
+                    if budget_contract is not None:
+                        raise SLASyntaxError(
+                            "Duplicate Budget contract in flow.",
+                            contract_start.line,
+                            contract_start.column
+                        )
+                    budget_contract = self._parse_budget_contract(contract_start)
+                elif self.current_token is not None and self.current_token.type_ == TokenType.AVAILABILITY:
+                    if availability_contract is not None:
+                        raise SLASyntaxError(
+                            "Duplicate Availability contract in flow.",
+                            contract_start.line,
+                            contract_start.column
+                        )
+                    availability_contract = self._parse_availability_contract(contract_start)
+                else:
+                    err_line = self.current_token.line if self.current_token else contract_start.line
+                    err_col = self.current_token.column if self.current_token else contract_start.column
                     raise SLASyntaxError(
-                        "Duplicate SLA contract in flow.",
-                        contract_start.line,
-                        contract_start.column
+                        "Expected 'SLA', 'Budget', or 'Availability' after 'contract'.",
+                        err_line,
+                        err_col
                     )
-                sla_contract = self._parse_sla_contract(contract_start)
-            elif self.current_token is not None and self.current_token.type_ == TokenType.BUDGET:
-                if budget_contract is not None:
-                    raise SLASyntaxError(
-                        "Duplicate Budget contract in flow.",
-                        contract_start.line,
-                        contract_start.column
-                    )
-                budget_contract = self._parse_budget_contract(contract_start)
             else:
-                err_line = self.current_token.line if self.current_token else contract_start.line
-                err_col = self.current_token.column if self.current_token else contract_start.column
-                raise SLASyntaxError("Expected 'SLA' or 'Budget' after 'contract'.", err_line, err_col)
+                traffic_token = self._consume(TokenType.IDENTIFIER, expected_lexeme="traffic")
+                if traffic_millions is not None:
+                    raise SLASyntaxError(
+                        "Duplicate traffic declaration in flow.",
+                        traffic_token.line,
+                        traffic_token.column
+                    )
+                self._consume(TokenType.COLON, error_message="Expected ':' after 'traffic'.")
+                val_token = self._consume(TokenType.NUMBER, error_message="Expected numeric value for traffic.")
+                traffic_millions = self._parse_decimal(val_token, "traffic")
+                self._consume(TokenType.IDENTIFIER, expected_lexeme="M", error_message="Expected 'M' unit for traffic.")
+                self._consume(TokenType.SLASH, error_message="Expected '/' after 'M'.")
+                self._consume(TokenType.MONTH, error_message="Expected 'month' after '/'.")
 
-        if sla_contract is None and budget_contract is None:
+        if sla_contract is None and budget_contract is None and availability_contract is None:
             err_line = self.current_token.line if self.current_token else start_token.line
             err_col = self.current_token.column if self.current_token else start_token.column
             raise SLASyntaxError(
-                "Flow must declare at least one contract (SLA or Budget).",
+                "Flow must declare at least one contract (SLA, Budget, or Availability).",
                 err_line,
                 err_col
             )
 
-        steps: list[StepNode] = []
-        while self.current_token is not None and self.current_token.type_ == TokenType.STEP:
-            steps.append(self._parse_step())
+        items: list[FlowItem] = []
+        while self.current_token is not None and self.current_token.type_ in self.FLOW_ITEM_STARTERS:
+            if self.current_token.type_ == TokenType.PARALLEL:
+                items.append(self._parse_parallel_block())
+            else:
+                items.append(self._parse_simple_step())
 
-        if not steps:
+        if not items:
             err_line = self.current_token.line if self.current_token else start_token.line
             err_col = self.current_token.column if self.current_token else start_token.column
             raise SLASyntaxError("Flow must contain at least one step.", err_line, err_col)
@@ -443,7 +561,9 @@ class Parser:
             name=name_token.lexeme,
             sla_contract=sla_contract,
             budget_contract=budget_contract,
-            steps=steps
+            availability_contract=availability_contract,
+            traffic_millions=traffic_millions if traffic_millions is not None else Decimal("0"),
+            items=items
         )
 
     def _parse_sla_contract(self, start_token: Token) -> ContractNode:
@@ -494,9 +614,109 @@ class Parser:
             max_monthly_cost=max_monthly_cost
         )
 
+    def _parse_availability_contract(self, start_token: Token) -> AvailabilityContractNode:
+        """
+        Parse a minimum availability contract following the already-consumed 'contract' keyword.
+
+        Args:
+            start_token (Token): The leading 'contract' token for source coordinates.
+
+        Returns:
+            AvailabilityContractNode: Parsed availability contract AST node.
+        """
+        self._consume(TokenType.AVAILABILITY, error_message="Expected 'Availability' after 'contract'.")
+        self._consume(TokenType.MIN, error_message="Expected 'min' after 'Availability'.")
+
+        val_token = self._consume(TokenType.NUMBER, error_message="Expected numeric value for Availability min.")
+        min_pct = self._parse_decimal(val_token, "Availability min")
+        self._consume(TokenType.PERCENT, error_message="Expected '%' after Availability percentage.")
+
+        return AvailabilityContractNode(
+            line=start_token.line,
+            column=start_token.column,
+            min_availability_pct=min_pct
+        )
+
+    def _parse_step_options(self, allow_cache_hit: bool) -> dict[str, Any]:
+        """
+        Parse an optional trailing '{ ... }' step options block.
+
+        Args:
+            allow_cache_hit (bool): Whether 'cache_hit' is syntactically valid for this step kind.
+
+        Returns:
+            dict[str, Any]: Parsed step options dictionary (empty if no brace block follows).
+
+        Raises:
+            SLASyntaxError: On unknown, disallowed, duplicate, or empty step options.
+        """
+        if self.current_token is None or self.current_token.type_ != TokenType.LBRACE:
+            return {}
+
+        open_token = self._consume(TokenType.LBRACE)
+        opt_handlers: dict[str, Callable[[], Any]] = {
+            "timeout": self._parse_timeout_opt,
+            "retries": self._parse_retries_opt,
+            "payload": self._parse_payload_opt,
+            "cache_hit": self._parse_cache_hit_attr,
+        }
+
+        opts: dict[str, Any] = {}
+        seen: set[str] = set()
+
+        while self.current_token is not None and self.current_token.type_ == TokenType.IDENTIFIER:
+            opt_token = self._consume(TokenType.IDENTIFIER)
+            opt_name = opt_token.lexeme
+
+            if opt_name not in opt_handlers:
+                raise SLASyntaxError(
+                    f"Unknown step option '{opt_name}'.",
+                    opt_token.line,
+                    opt_token.column
+                )
+
+            if opt_name == "cache_hit" and not allow_cache_hit:
+                raise SLASyntaxError(
+                    "'cache_hit' option is only allowed on 'cached step'.",
+                    opt_token.line,
+                    opt_token.column
+                )
+
+            if opt_name in seen:
+                raise SLASyntaxError(
+                    f"Duplicate step option '{opt_name}'.",
+                    opt_token.line,
+                    opt_token.column
+                )
+
+            self._consume(TokenType.COLON, error_message=f"Expected ':' after '{opt_name}'.")
+            opts[opt_name] = opt_handlers[opt_name]()
+            seen.add(opt_name)
+
+        if not seen:
+            err_line = self.current_token.line if self.current_token else open_token.line
+            err_col = self.current_token.column if self.current_token else open_token.column
+            raise SLASyntaxError("Step options block cannot be empty.", err_line, err_col)
+
+        self._consume(TokenType.RBRACE, error_message="Expected '}' to close step options.")
+        return opts
+
+    def _parse_simple_step(self) -> SimpleStep:
+        """
+        Dispatch parsing of a sync, async, or cached step statement.
+
+        Returns:
+            SimpleStep: Parsed StepNode, AsyncStepNode, or CachedStepNode.
+        """
+        if self.current_token is not None and self.current_token.type_ == TokenType.ASYNC:
+            return self._parse_async_step()
+        if self.current_token is not None and self.current_token.type_ == TokenType.CACHED:
+            return self._parse_cached_step()
+        return self._parse_step()
+
     def _parse_step(self) -> StepNode:
         """
-        Parse a sequential step inside a flow block.
+        Parse a sequential synchronous step with optional options block.
 
         Returns:
             StepNode: Parsed flow step AST node.
@@ -505,10 +725,135 @@ class Parser:
         source_token = self._consume(TokenType.IDENTIFIER, error_message="Expected source component in step.")
         self._consume(TokenType.ARROW, error_message="Expected '->' between components in step.")
         target_token = self._consume(TokenType.IDENTIFIER, error_message="Expected target component in step.")
+        opts = self._parse_step_options(allow_cache_hit=False)
 
         return StepNode(
             line=start_token.line,
             column=start_token.column,
             source=source_token.lexeme,
-            target=target_token.lexeme
+            target=target_token.lexeme,
+            timeout_ms=opts.get("timeout"),
+            retries=opts.get("retries", 0),
+            payload_kb=opts.get("payload", 0),
+        )
+
+    def _parse_async_step(self) -> AsyncStepNode:
+        """
+        Parse an asynchronous background step statement ('async step A -> B').
+
+        Returns:
+            AsyncStepNode: Parsed asynchronous step AST node.
+        """
+        start_token = self._consume(TokenType.ASYNC)
+        self._consume(TokenType.STEP, error_message="Expected 'step' after 'async'.")
+        source_token = self._consume(TokenType.IDENTIFIER, error_message="Expected source component in async step.")
+        self._consume(TokenType.ARROW, error_message="Expected '->' between components in async step.")
+        target_token = self._consume(TokenType.IDENTIFIER, error_message="Expected target component in async step.")
+        opts = self._parse_step_options(allow_cache_hit=False)
+
+        return AsyncStepNode(
+            line=start_token.line,
+            column=start_token.column,
+            source=source_token.lexeme,
+            target=target_token.lexeme,
+            timeout_ms=opts.get("timeout"),
+            retries=opts.get("retries", 0),
+            payload_kb=opts.get("payload", 0),
+        )
+
+    def _parse_cached_step(self) -> CachedStepNode:
+        """
+        Parse a cache-aside step statement ('cached step Caller -> Cache -> Origin').
+
+        Returns:
+            CachedStepNode: Parsed cached step AST node.
+        """
+        start_token = self._consume(TokenType.CACHED)
+        self._consume(TokenType.STEP, error_message="Expected 'step' after 'cached'.")
+        source_token = self._consume(TokenType.IDENTIFIER, error_message="Expected caller component in cached step.")
+        self._consume(TokenType.ARROW, error_message="Expected '->' before cache component.")
+        cache_token = self._consume(TokenType.IDENTIFIER, error_message="Expected cache component in cached step.")
+        self._consume(TokenType.ARROW, error_message="Expected '->' before origin component.")
+        target_token = self._consume(TokenType.IDENTIFIER, error_message="Expected origin component in cached step.")
+        opts = self._parse_step_options(allow_cache_hit=True)
+
+        return CachedStepNode(
+            line=start_token.line,
+            column=start_token.column,
+            source=source_token.lexeme,
+            cache=cache_token.lexeme,
+            target=target_token.lexeme,
+            cache_hit=opts.get("cache_hit"),
+            timeout_ms=opts.get("timeout"),
+            retries=opts.get("retries", 0),
+            payload_kb=opts.get("payload", 0),
+        )
+
+    def _parse_parallel_block(self) -> ParallelBlockNode:
+        """
+        Parse a concurrent fan-out block ('parallel { branch { ... } ... }').
+
+        Returns:
+            ParallelBlockNode: Parsed parallel block AST node.
+
+        Raises:
+            SLASyntaxError: If a parallel block or branch is empty or unclosed.
+        """
+        start_token = self._consume(TokenType.PARALLEL)
+        self._consume(TokenType.LBRACE, error_message="Expected '{' after 'parallel'.")
+
+        branches: list[ParallelBranchNode] = []
+
+        while self.current_token is not None and (
+            self.current_token.type_ == TokenType.BRANCH
+            or self.current_token.type_ in self.SIMPLE_STEP_STARTERS
+        ):
+            if self.current_token.type_ == TokenType.BRANCH:
+                branch_start = self._consume(TokenType.BRANCH)
+                self._consume(TokenType.LBRACE, error_message="Expected '{' after 'branch'.")
+                branch_steps: list[SimpleStep] = []
+                while (
+                    self.current_token is not None
+                    and self.current_token.type_ in self.SIMPLE_STEP_STARTERS
+                ):
+                    branch_steps.append(self._parse_simple_step())
+
+                if not branch_steps:
+                    err_line = self.current_token.line if self.current_token else branch_start.line
+                    err_col = self.current_token.column if self.current_token else branch_start.column
+                    raise SLASyntaxError(
+                        "Parallel branch must contain at least one step.",
+                        err_line,
+                        err_col
+                    )
+
+                self._consume(TokenType.RBRACE, error_message="Expected '}' to close parallel branch.")
+                branches.append(
+                    ParallelBranchNode(
+                        line=branch_start.line,
+                        column=branch_start.column,
+                        steps=branch_steps
+                    )
+                )
+            else:
+                step = self._parse_simple_step()
+                branches.append(
+                    ParallelBranchNode(line=step.line, column=step.column, steps=[step])
+                )
+
+        if not branches:
+            err_line = self.current_token.line if self.current_token else start_token.line
+            err_col = self.current_token.column if self.current_token else start_token.column
+            raise SLASyntaxError(
+                "Parallel block must contain at least one branch.",
+                err_line,
+                err_col
+            )
+
+        self._consume(TokenType.RBRACE, error_message="Expected '}' to close parallel block.")
+
+        return ParallelBlockNode(
+            line=start_token.line,
+            column=start_token.column,
+            branches=branches
         )

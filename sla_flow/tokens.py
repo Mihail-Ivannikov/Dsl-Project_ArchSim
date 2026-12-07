@@ -9,9 +9,15 @@ class TokenType(Enum):
     FLOW = auto()
     CONTRACT = auto()
     STEP = auto()
+    PARALLEL = auto()
+    BRANCH = auto()
+    ASYNC = auto()
+    CACHED = auto()
     SLA = auto()
     BUDGET = auto()
+    AVAILABILITY = auto()
     MAX = auto()
+    MIN = auto()
     MONTH = auto()
 
     LBRACE = auto()
@@ -20,6 +26,7 @@ class TokenType(Enum):
     COLON = auto()
     DOLLAR = auto()
     SLASH = auto()
+    PERCENT = auto()
 
     IDENTIFIER = auto()
     NUMBER = auto()

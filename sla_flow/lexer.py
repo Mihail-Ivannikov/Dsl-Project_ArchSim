@@ -10,9 +10,15 @@ class Lexer:
         "flow": TokenType.FLOW,
         "contract": TokenType.CONTRACT,
         "step": TokenType.STEP,
+        "parallel": TokenType.PARALLEL,
+        "branch": TokenType.BRANCH,
+        "async": TokenType.ASYNC,
+        "cached": TokenType.CACHED,
         "SLA": TokenType.SLA,
         "Budget": TokenType.BUDGET,
+        "Availability": TokenType.AVAILABILITY,
         "max": TokenType.MAX,
+        "min": TokenType.MIN,
         "month": TokenType.MONTH,
     }
 
@@ -22,6 +28,7 @@ class Lexer:
         ":": TokenType.COLON,
         "$": TokenType.DOLLAR,
         "/": TokenType.SLASH,
+        "%": TokenType.PERCENT,
     }
 
     def __init__(self) -> None:

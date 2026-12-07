@@ -68,6 +68,7 @@ class GraphNodeDataSchema(BaseModel):
     latency_p95: int
     is_active_in_flow: bool
     is_bottleneck: bool
+    port: int | None = None 
 
 
 class GraphNodeSchema(BaseModel):

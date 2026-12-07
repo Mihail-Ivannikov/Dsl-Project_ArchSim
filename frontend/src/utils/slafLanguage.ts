@@ -23,7 +23,7 @@ export function registerSlafLanguage(monaco: typeof Monaco): void {
     monaco.languages.setMonarchTokensProvider(SLAF_LANGUAGE_ID, {
       keywords: ["component", "node", "connection", "flow", "contract", "step"],
       contractKeywords: ["SLA", "Budget", "max", "month"],
-      attributes: ["provider", "service", "runtime", "storage", "latency", "cost", "network"],
+      attributes: ["provider", "service", "runtime", "port", "storage", "latency", "cost", "network"],
       tokenizer: {
         root: [
           [/\/\/.*$/, "comment"],

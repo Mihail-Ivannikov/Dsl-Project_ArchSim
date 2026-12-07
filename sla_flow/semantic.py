@@ -104,6 +104,12 @@ class SemanticAnalyzer:
                     node.line, node.column
                 ))
 
+            if node.port is not None and (node.port < 1 or node.port > 65535):
+                self.errors.append(SLASemanticError(
+                    f"Node '{node.name}' port must be between 1 and 65535 (got {node.port}).",
+                    node.line, node.column
+                ))
+
             if node.cost_override is not None:
                 if not node.cost_override.is_finite() or node.cost_override < Decimal("0"):
                     self.errors.append(SLASemanticError(

@@ -8,8 +8,8 @@ import type {
   Percentile,
 } from "../types/analysis";
 
-export const NODE_WIDTH = 248;
-export const NODE_HEIGHT = 114;
+export const NODE_WIDTH = 256;
+export const NODE_HEIGHT = 122;
 
 export interface CloudNodeViewData extends GraphNodeData {
   activePercentile: Percentile;
@@ -30,10 +30,10 @@ export function buildLayoutedGraph(
   graph.setDefaultEdgeLabel(() => ({}));
   graph.setGraph({
     rankdir: direction,
-    nodesep: 56,
-    ranksep: 96,
-    marginx: 32,
-    marginy: 32,
+    nodesep: 80,
+    ranksep: 165,
+    marginx: 40,
+    marginy: 40,
   });
 
   for (const node of rawNodes) {

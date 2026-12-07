@@ -15,7 +15,7 @@ export const CloudNode: FC<NodeProps<CloudNodeViewData>> = ({ data }) => {
 
   return (
     <div
-      className={`relative w-[248px] rounded-xl border-2 px-3 py-2.5 text-left transition-all ${borderClass}`}
+      className={`relative w-[256px] rounded-xl border-2 px-3 py-2.5 text-left transition-all ${borderClass}`}
     >
       <Handle
         type="target"
@@ -38,7 +38,14 @@ export const CloudNode: FC<NodeProps<CloudNodeViewData>> = ({ data }) => {
       <div className="flex items-start gap-2.5">
         <CloudIcon icon={data.icon} />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-bold text-slate-100">{data.label}</div>
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-sm font-bold text-slate-100">{data.label}</span>
+            {data.port !== null && (
+              <span className="shrink-0 rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-300">
+                :{data.port}
+              </span>
+            )}
+          </div>
           <div className="truncate text-[11px] font-medium text-slate-400">
             {data.provider !== "custom" ? `${data.provider.toUpperCase()} · ` : ""}
             {data.service}

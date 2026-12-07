@@ -20,6 +20,7 @@ class NodeDefNode(ASTNode):
     provider: str | None = None
     service: str | None = None
     runtime: str | None = None
+    port: int | None = None
     storage_gb: int = 0
     latency_override: int | None = None
     cost_override: Decimal | None = None

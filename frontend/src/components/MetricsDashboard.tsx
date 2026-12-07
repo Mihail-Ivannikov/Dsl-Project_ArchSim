@@ -1,5 +1,13 @@
-import type { FC } from "react";
-import { Activity, CheckCircle2, Clock, DollarSign, Flame, XCircle } from "lucide-react";
+import type { FC, ReactElement } from "react";
+import {
+  Activity,
+  CheckCircle2,
+  Clock,
+  DollarSign,
+  Flame,
+  PanelRightClose,
+  XCircle,
+} from "lucide-react";
 import type { AnalyzeResponse, FlowResult, Percentile } from "../types/analysis";
 
 interface MetricsDashboardProps {
@@ -9,6 +17,7 @@ interface MetricsDashboardProps {
   percentile: Percentile;
   onSelectFlow: (flowName: string | null) => void;
   onSelectPercentile: (percentile: Percentile) => void;
+  onCollapse: () => void;
 }
 
 interface GaugeProps {
@@ -19,7 +28,7 @@ interface GaugeProps {
   passed: boolean;
   deltaText: string | null;
   subText: string;
-  icon: JSX.Element;
+  icon: ReactElement;
 }
 
 const MetricGauge: FC<GaugeProps> = ({
@@ -82,6 +91,7 @@ export const MetricsDashboard: FC<MetricsDashboardProps> = ({
   percentile,
   onSelectFlow,
   onSelectPercentile,
+  onCollapse,
 }) => {
   const activeFlow: FlowResult | null = analysis && analysis.flows.length > 0 ? analysis.flows[0] : null;
   const flowOptions =
@@ -92,28 +102,40 @@ export const MetricsDashboard: FC<MetricsDashboardProps> = ({
   let cumulative = 0;
 
   return (
-    <aside className="flex h-full flex-col border-l border-slate-800 bg-slate-950">
-      <div className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/90 px-3 py-2">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
+    <aside className="flex h-full min-h-0 w-[340px] shrink-0 flex-col overflow-hidden border-l border-slate-800 bg-slate-950 xl:w-[370px]">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2">
+        <div className="flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold uppercase tracking-wider text-slate-300">
           <Activity className="h-4 w-4 text-emerald-400" />
-          <span>Decision Dashboard</span>
+          <span>Metrics</span>
         </div>
 
-        <div className="flex rounded-md border border-slate-700 bg-slate-800 p-0.5 text-xs font-semibold">
-          {(["p50", "p95"] as const).map((pct) => (
-            <button
-              key={pct}
-              type="button"
-              onClick={() => onSelectPercentile(pct)}
-              className={`rounded px-2 py-0.5 uppercase transition ${
-                percentile === pct
-                  ? "bg-sky-500 text-slate-950"
-                  : "text-slate-300 hover:text-white"
-              }`}
-            >
-              {pct}
-            </button>
-          ))}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex rounded-md border border-slate-700 bg-slate-800 p-0.5 text-xs font-semibold">
+            {(["p50", "p95"] as const).map((pct) => (
+              <button
+                key={pct}
+                type="button"
+                onClick={() => onSelectPercentile(pct)}
+                className={`rounded px-2 py-0.5 uppercase transition ${
+                  percentile === pct
+                    ? "bg-sky-500 text-slate-950"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                {pct}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={onCollapse}
+            title="Hide Metrics Panel"
+            aria-label="Hide Metrics Panel"
+            className="rounded-md border border-slate-700 bg-slate-800 p-1 text-slate-300 hover:border-sky-500 hover:text-white"
+          >
+            <PanelRightClose className="h-4 w-4" />
+          </button>
         </div>
       </div>
 

@@ -49,14 +49,15 @@ class GraphSerializer:
                 if item.item_type == TraceItemType.COMPONENT
             }
             active_edges = {
-                item.name
+                item.name.strip()
                 for item in active_result.trace
                 if item.item_type == TraceItemType.CONNECTION
             }
+
             if active_result.bottleneck.item_type == TraceItemType.COMPONENT:
-                bottleneck_node = active_result.bottleneck.name
+                bottleneck_node = active_result.bottleneck.name.strip()
             else:
-                bottleneck_edge = active_result.bottleneck.name
+                bottleneck_edge = active_result.bottleneck.name.strip()
 
         nodes: list[dict[str, Any]] = []
         for node in ast.nodes:
@@ -136,31 +137,39 @@ class GraphSerializer:
             latency_p50 = 0
             latency_p95 = 0
 
-        monthly_cost = float(cost_item.total_cost) if cost_item is not None else 0.0
-        is_cost_override = (
-            cost_item.is_override if cost_item is not None else (node.cost_override is not None)
-        )
+        if cost_item is not None:
+            monthly_cost = float(cost_item.total_cost)
+            is_cost_override = cost_item.is_override
+        elif node.cost_override is not None:
+            monthly_cost = float(node.cost_override)
+            is_cost_override = True
+        else:
+            monthly_cost = 0.0
+            is_cost_override = False
+
+        node_name_clean = node.name.strip()
 
         return {
-            "id": node.name,
+            "id": node_name_clean,
             "type": "cloudNode",
             "position": {"x": 0, "y": 0},
             "data": {
-                "label": node.name,
+                "label": node_name_clean,
                 "kind": "node",
                 "provider": provider,
                 "service": service,
                 "category": category,
                 "icon": icon,
                 "runtime": node.runtime,
+                "port": getattr(node, "port", None),
                 "specs": specs,
                 "storage_gb": node.storage_gb,
                 "monthly_cost": monthly_cost,
                 "is_cost_override": is_cost_override,
                 "latency_p50": latency_p50,
                 "latency_p95": latency_p95,
-                "is_active_in_flow": node.name in active_nodes,
-                "is_bottleneck": node.name == bottleneck_node,
+                "is_active_in_flow": node_name_clean in active_nodes,
+                "is_bottleneck": node_name_clean == bottleneck_node,
             },
         }
 
@@ -184,27 +193,29 @@ class GraphSerializer:
             dict[str, Any]: React Flow-compatible node dictionary.
         """
         monthly_cost = float(cost_item.total_cost) if cost_item is not None else 0.0
+        comp_name_clean = comp.name.strip()
 
         return {
-            "id": comp.name,
+            "id": comp_name_clean,
             "type": "cloudNode",
             "position": {"x": 0, "y": 0},
             "data": {
-                "label": comp.name,
+                "label": comp_name_clean,
                 "kind": "component",
                 "provider": "custom",
                 "service": "component",
                 "category": "component",
                 "icon": "legacy-component",
                 "runtime": None,
+                "port": None,
                 "specs": "Legacy component",
                 "storage_gb": 0,
                 "monthly_cost": monthly_cost,
                 "is_cost_override": True,
                 "latency_p50": comp.latency,
                 "latency_p95": comp.latency,
-                "is_active_in_flow": comp.name in active_nodes,
-                "is_bottleneck": comp.name == bottleneck_node,
+                "is_active_in_flow": comp_name_clean in active_nodes,
+                "is_bottleneck": comp_name_clean == bottleneck_node,
             },
         }
 
@@ -226,13 +237,15 @@ class GraphSerializer:
             dict[str, Any]: React Flow-compatible edge dictionary.
         """
         latency_ms = self._resolve_connection_latency(conn)
-        edge_key = f"{conn.source} -> {conn.target}"
+        src = conn.source.strip()
+        tgt = conn.target.strip()
+        edge_key = f"{src} -> {tgt}"
         is_active = edge_key in active_edges
 
         return {
-            "id": f"{conn.source}->{conn.target}",
-            "source": conn.source,
-            "target": conn.target,
+            "id": f"{src}->{tgt}",
+            "source": src,
+            "target": tgt,
             "type": "smoothstep",
             "animated": is_active,
             "data": {

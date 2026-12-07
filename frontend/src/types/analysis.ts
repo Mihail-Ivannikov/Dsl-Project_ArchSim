@@ -74,6 +74,7 @@ export interface GraphNodeData {
   latency_p95: number;
   is_active_in_flow: boolean;
   is_bottleneck: boolean;
+  port: number | null;
 }
 
 export interface GraphNodePayload {
@@ -149,4 +150,11 @@ export interface CatalogResponse {
 export interface HealthResponse {
   status: "ok";
   version: string;
+}
+
+export interface SavedProject {
+  id: string;
+  name: string;
+  source: string;
+  updatedAt: string;
 }

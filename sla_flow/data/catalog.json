@@ -132,5 +132,45 @@
       "latency_ms": 75,
       "description": "Inter-region WAN link"
     }
+  },
+  "vm-b2s": {
+    "category": "compute",
+    "icon": "azure-vm",
+    "monthly_base_cost": 30.37,
+    "storage_cost_per_gb": 0.05,
+    "cost_per_million_requests": 0.0,
+    "base_latency_p50": 7,
+    "base_latency_p95": 18,
+    "specs": "2 vCPU, 4GB RAM"
+  },
+  "azure-api-management": {
+    "category": "gateway",
+    "icon": "azure-api-management",
+    "monthly_base_cost": 48.0,
+    "storage_cost_per_gb": 0.0,
+    "cost_per_million_requests": 3.5,
+    "base_latency_p50": 14,
+    "base_latency_p95": 28,
+    "specs": "Managed API Gateway"
+  },
+  "azure-redis-basic": {
+    "category": "cache",
+    "icon": "azure-redis",
+    "monthly_base_cost": 16.06,
+    "storage_cost_per_gb": 0.0,
+    "cost_per_million_requests": 0.0,
+    "base_latency_p50": 2,
+    "base_latency_p95": 7,
+    "specs": "C0 250MB Cache"
+  },
+  "azure-functions": {
+    "category": "serverless",
+    "icon": "azure-functions",
+    "monthly_base_cost": 0.0,
+    "storage_cost_per_gb": 0.0,
+    "cost_per_million_requests": 0.2,
+    "base_latency_p50": 18,
+    "base_latency_p95": 110,
+    "specs": "Consumption Plan"
   }
 }

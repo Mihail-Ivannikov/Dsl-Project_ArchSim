@@ -1,4 +1,4 @@
-import type { FC } from "react";
+import type { FC, ReactElement } from "react";
 
 interface CloudIconProps {
   icon: string;
@@ -56,6 +56,27 @@ const ICON_MAP: Record<string, IconMeta> = {
     text: "text-orange-300",
     shape: "serverless",
   },
+  "azure-api-management": {
+    badge: "APIM",
+    bg: "bg-indigo-500/15",
+    border: "border-indigo-400/40",
+    text: "text-indigo-300",
+    shape: "gateway",
+  },
+  "azure-redis": {
+    badge: "CACHE",
+    bg: "bg-pink-500/15",
+    border: "border-pink-400/40",
+    text: "text-pink-300",
+    shape: "cache",
+  },
+  "azure-functions": {
+    badge: "FN",
+    bg: "bg-yellow-500/15",
+    border: "border-yellow-400/40",
+    text: "text-yellow-300",
+    shape: "serverless",
+  },
   "azure-vm": {
     badge: "AZ",
     bg: "bg-sky-500/15",
@@ -94,7 +115,7 @@ const DEFAULT_META: IconMeta = {
   shape: "custom",
 };
 
-function renderGlyph(shape: IconMeta["shape"]): JSX.Element {
+function renderGlyph(shape: IconMeta["shape"]): ReactElement {
   switch (shape) {
     case "database":
       return (

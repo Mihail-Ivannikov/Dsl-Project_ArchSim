@@ -19,7 +19,16 @@ class Parser:
         self.tokens: list[Token] = []
         self.pos: int = 0
         self.current_token: Token | None = None
+    def _parse_port_attr(self) -> int:
+        """
+        Parse a TCP/UDP port attribute value (<int>).
 
+        Returns:
+            int: Port number.
+        """
+        val_token = self._consume(TokenType.NUMBER, error_message="Expected integer value for port.")
+        return self._parse_int(val_token, "port")
+    
     def parse(self, tokens: list[Token]) -> ArchitectureNode:
         """
         Construct an Abstract Syntax Tree from a stream of Tokens.
@@ -272,6 +281,7 @@ class Parser:
             "storage": self._parse_storage_attr,
             "latency": self._parse_latency_attr,
             "cost": self._parse_cost_attr,
+            "port": self._parse_port_attr,
         }
 
         attrs: dict[str, Any] = {}
@@ -315,7 +325,8 @@ class Parser:
             runtime=attrs.get("runtime"),
             storage_gb=attrs.get("storage", 0),
             latency_override=attrs.get("latency"),
-            cost_override=attrs.get("cost")
+            cost_override=attrs.get("cost"),
+            port=attrs.get("port")
         )
 
     def _parse_connection(self) -> ConnectionDefNode:

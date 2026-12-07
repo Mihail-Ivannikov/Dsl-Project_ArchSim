@@ -97,6 +97,7 @@ interface ArchitectureCanvasProps {
   onLoadStarterPreset: () => void;
 }
 
+// DELETE THIS UNUSED FUNCTION:
 
 const ArchitectureCanvasInner: FC<ArchitectureCanvasProps> = ({
   source,
@@ -129,7 +130,7 @@ const ArchitectureCanvasInner: FC<ArchitectureCanvasProps> = ({
   const nodesInitialized = useNodesInitialized();
 
   const [showCatalog, setShowCatalog] = useState(false);
-  const [catalogTab, setCatalogTab] = useState<"all" | "aws" | "azure" | "networks">("all");
+  const [catalogTab, setCatalogTab] = useState<"all" | "aws" | "azure" | "gcp" | "networks">("all");
   const [manualFitCount, setManualFitCount] = useState(0);
 
   const [selectedElement, setSelectedElement] = useState<{
@@ -465,7 +466,7 @@ const ArchitectureCanvasInner: FC<ArchitectureCanvasProps> = ({
             </div>
 
             <div className="flex shrink-0 gap-1 border-b border-slate-800 px-3 py-1.5 text-[11px] font-semibold">
-              {(["all", "aws", "azure", "networks"] as const).map((tab) => (
+              {(["all", "aws", "azure", "gcp", "networks"] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
@@ -518,11 +519,14 @@ const ArchitectureCanvasInner: FC<ArchitectureCanvasProps> = ({
                               drag
                             </span>
                           </div>
-                          <div className="mt-1 flex justify-between font-mono text-[10px] text-slate-400">
+                          <div className="mt-1 flex items-center justify-between font-mono text-[10px]">
                             <span className="text-emerald-300">
                               ${profile.monthly_base_cost.toFixed(2)}/mo
                             </span>
-                            <span>p95 {profile.base_latency_p95}ms</span>
+                            <span className="text-purple-300">
+                              {profile.availability_pct}% SLA
+                            </span>
+                            <span className="text-slate-400">p95 {profile.base_latency_p95}ms</span>
                           </div>
                         </div>
                       ))}
@@ -580,7 +584,7 @@ const ArchitectureCanvasInner: FC<ArchitectureCanvasProps> = ({
                         <div className="min-w-0">
                           <div className="font-mono font-semibold text-slate-200">{netName}</div>
                           <div className="truncate text-[10px] text-slate-500">
-                            {net.latency_ms}ms · {net.description}
+                            {net.latency_ms}ms · ${net.egress_cost_per_gb}/GB · {net.description}
                           </div>
                         </div>
                         <button

@@ -10,10 +10,22 @@ interface IconMeta {
   bg: string;
   border: string;
   text: string;
-  shape: "gateway" | "compute" | "cache" | "database" | "storage" | "serverless" | "docker" | "custom";
+  shape:
+    | "gateway"
+    | "compute"
+    | "cache"
+    | "database"
+    | "storage"
+    | "serverless"
+    | "docker"
+    | "load_balancer"
+    | "queue"
+    | "cdn"
+    | "custom";
 }
 
 const ICON_MAP: Record<string, IconMeta> = {
+  // AWS
   "aws-api-gateway": {
     badge: "APIGW",
     bg: "bg-purple-500/15",
@@ -21,8 +33,29 @@ const ICON_MAP: Record<string, IconMeta> = {
     text: "text-purple-300",
     shape: "gateway",
   },
+  "aws-alb": {
+    badge: "ALB",
+    bg: "bg-purple-500/15",
+    border: "border-purple-400/40",
+    text: "text-purple-300",
+    shape: "load_balancer",
+  },
+  "aws-cloudfront": {
+    badge: "CDN",
+    bg: "bg-cyan-500/15",
+    border: "border-cyan-400/40",
+    text: "text-cyan-300",
+    shape: "cdn",
+  },
   "aws-ec2": {
     badge: "EC2",
+    bg: "bg-amber-500/15",
+    border: "border-amber-400/40",
+    text: "text-amber-300",
+    shape: "compute",
+  },
+  "aws-ecs": {
+    badge: "ECS",
     bg: "bg-amber-500/15",
     border: "border-amber-400/40",
     text: "text-amber-300",
@@ -49,6 +82,13 @@ const ICON_MAP: Record<string, IconMeta> = {
     text: "text-emerald-300",
     shape: "storage",
   },
+  "aws-sqs": {
+    badge: "SQS",
+    bg: "bg-pink-500/15",
+    border: "border-pink-400/40",
+    text: "text-pink-300",
+    shape: "queue",
+  },
   "aws-lambda": {
     badge: "λ",
     bg: "bg-orange-500/15",
@@ -56,6 +96,8 @@ const ICON_MAP: Record<string, IconMeta> = {
     text: "text-orange-300",
     shape: "serverless",
   },
+
+  // Azure
   "azure-api-management": {
     badge: "APIM",
     bg: "bg-indigo-500/15",
@@ -63,19 +105,19 @@ const ICON_MAP: Record<string, IconMeta> = {
     text: "text-indigo-300",
     shape: "gateway",
   },
-  "azure-redis": {
-    badge: "CACHE",
-    bg: "bg-pink-500/15",
-    border: "border-pink-400/40",
-    text: "text-pink-300",
-    shape: "cache",
+  "azure-app-gateway": {
+    badge: "AGW",
+    bg: "bg-indigo-500/15",
+    border: "border-indigo-400/40",
+    text: "text-indigo-300",
+    shape: "load_balancer",
   },
-  "azure-functions": {
-    badge: "FN",
-    bg: "bg-yellow-500/15",
-    border: "border-yellow-400/40",
-    text: "text-yellow-300",
-    shape: "serverless",
+  "azure-cdn": {
+    badge: "CDN",
+    bg: "bg-teal-500/15",
+    border: "border-teal-400/40",
+    text: "text-teal-300",
+    shape: "cdn",
   },
   "azure-vm": {
     badge: "AZ",
@@ -83,6 +125,13 @@ const ICON_MAP: Record<string, IconMeta> = {
     border: "border-sky-400/40",
     text: "text-sky-300",
     shape: "compute",
+  },
+  "azure-redis": {
+    badge: "CACHE",
+    bg: "bg-pink-500/15",
+    border: "border-pink-400/40",
+    text: "text-pink-300",
+    shape: "cache",
   },
   "azure-sql": {
     badge: "SQL",
@@ -98,6 +147,73 @@ const ICON_MAP: Record<string, IconMeta> = {
     text: "text-teal-300",
     shape: "storage",
   },
+  "azure-service-bus": {
+    badge: "SBUS",
+    bg: "bg-rose-500/15",
+    border: "border-rose-400/40",
+    text: "text-rose-300",
+    shape: "queue",
+  },
+  "azure-functions": {
+    badge: "FN",
+    bg: "bg-yellow-500/15",
+    border: "border-yellow-400/40",
+    text: "text-yellow-300",
+    shape: "serverless",
+  },
+
+  // GCP
+  "gcp-lb": {
+    badge: "GLB",
+    bg: "bg-blue-500/15",
+    border: "border-blue-400/40",
+    text: "text-blue-300",
+    shape: "load_balancer",
+  },
+  "gcp-cloud-run": {
+    badge: "CRUN",
+    bg: "bg-sky-500/15",
+    border: "border-sky-400/40",
+    text: "text-sky-300",
+    shape: "compute",
+  },
+  "gcp-functions": {
+    badge: "GCF",
+    bg: "bg-orange-500/15",
+    border: "border-orange-400/40",
+    text: "text-orange-300",
+    shape: "serverless",
+  },
+  "gcp-sql": {
+    badge: "CSQL",
+    bg: "bg-cyan-500/15",
+    border: "border-cyan-400/40",
+    text: "text-cyan-300",
+    shape: "database",
+  },
+  "gcp-redis": {
+    badge: "MEMR",
+    bg: "bg-red-500/15",
+    border: "border-red-400/40",
+    text: "text-red-300",
+    shape: "cache",
+  },
+  "gcp-pubsub": {
+    badge: "PSUB",
+    bg: "bg-violet-500/15",
+    border: "border-violet-400/40",
+    text: "text-violet-300",
+    shape: "queue",
+  },
+  "gcp-storage": {
+    badge: "GCS",
+    bg: "bg-emerald-500/15",
+    border: "border-emerald-400/40",
+    text: "text-emerald-300",
+    shape: "storage",
+  },
+
+  // Generic
   docker: {
     badge: "DKR",
     bg: "bg-sky-500/15",
@@ -142,6 +258,30 @@ function renderGlyph(shape: IconMeta["shape"]): ReactElement {
       return (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-5 w-5">
           <path d="M4 12h16M14 6l6 6-6 6M4 6v12" />
+        </svg>
+      );
+    case "load_balancer":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-5 w-5">
+          <circle cx="6" cy="12" r="3" />
+          <circle cx="18" cy="6" r="3" />
+          <circle cx="18" cy="18" r="3" />
+          <path d="M9 12h3M12 12l3-6M12 12l3 6" />
+        </svg>
+      );
+    case "queue":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-5 w-5">
+          <rect x="3" y="5" width="4" height="14" rx="1" />
+          <rect x="10" y="5" width="4" height="14" rx="1" />
+          <rect x="17" y="5" width="4" height="14" rx="1" />
+        </svg>
+      );
+    case "cdn":
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-5 w-5">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M3.6 9h16.8M3.6 15h16.8M11.5 3a17 17 0 000 18M12.5 3a17 17 0 010 18" />
         </svg>
       );
     case "serverless":

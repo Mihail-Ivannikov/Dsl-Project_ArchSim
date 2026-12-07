@@ -281,9 +281,9 @@ def test_semantic_rejects_node_duplicates_and_cross_type_collisions() -> None:
 
 def test_semantic_distinguishes_unknown_provider_from_unknown_service() -> None:
     source = """
-    node GCPApp {
-        provider: "gcp"
-        service:  "cloud-run"
+    node OracleApp {
+        provider: "oracle"
+        service:  "cloud-compute"
     }
     node AWSBad {
         provider: "aws"
@@ -297,9 +297,8 @@ def test_semantic_distinguishes_unknown_provider_from_unknown_service() -> None:
 
     errors = exc_info.value.errors
     assert len(errors) == 2
-    assert "Unknown cloud provider 'gcp' in node 'GCPApp'" in errors[0].message
+    assert "Unknown cloud provider 'oracle' in node 'OracleApp'" in errors[0].message
     assert "Unknown service 'ec2-t99.omega' for provider 'aws' in node 'AWSBad'" in errors[1].message
-
 
 def test_semantic_custom_cost_skips_catalog_lookup() -> None:
     source = """

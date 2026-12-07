@@ -18,6 +18,7 @@ class ServiceProfile:
     base_latency_p50: int
     base_latency_p95: int
     specs: str
+    availability_pct: Decimal = Decimal("99.9")
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,7 @@ class NetworkProfile:
     name: str
     latency_ms: int
     description: str
+    egress_cost_per_gb: Decimal = Decimal("0")
 
 
 class CloudCatalog:
@@ -125,7 +127,7 @@ class CloudCatalog:
         Check whether a cloud provider exists in the catalog.
 
         Args:
-            provider (str): Cloud provider identifier (e.g., 'aws', 'azure').
+            provider (str): Cloud provider identifier (e.g., 'aws', 'azure', 'gcp').
 
         Returns:
             bool: True if the provider is registered, False otherwise.
@@ -178,6 +180,7 @@ class CloudCatalog:
                     "cost_per_million_requests": float(profile.cost_per_million_requests),
                     "base_latency_p50": profile.base_latency_p50,
                     "base_latency_p95": profile.base_latency_p95,
+                    "availability_pct": float(profile.availability_pct),
                     "specs": profile.specs,
                 }
                 for service_name, profile in services.items()
@@ -186,6 +189,7 @@ class CloudCatalog:
         serialized_networks: dict[str, dict[str, Any]] = {
             name: {
                 "latency_ms": profile.latency_ms,
+                "egress_cost_per_gb": float(profile.egress_cost_per_gb),
                 "description": profile.description,
             }
             for name, profile in self._networks.items()
@@ -261,6 +265,13 @@ class CloudCatalog:
                 f"base_latency_p50 ({base_latency_p50})."
             )
 
+        if "availability_pct" in raw:
+            availability_pct = cls._parse_availability_pct(
+                raw["availability_pct"], f"{context}.availability_pct"
+            )
+        else:
+            availability_pct = Decimal("99.9")
+
         return ServiceProfile(
             provider=provider,
             service=service,
@@ -272,6 +283,7 @@ class CloudCatalog:
             base_latency_p50=base_latency_p50,
             base_latency_p95=base_latency_p95,
             specs=specs,
+            availability_pct=availability_pct,
         )
 
     @classmethod
@@ -300,10 +312,18 @@ class CloudCatalog:
         latency_ms = cls._parse_non_negative_int(raw["latency_ms"], f"{context}.latency_ms")
         description = cls._require_non_empty_str(raw["description"], f"{context}.description")
 
+        if "egress_cost_per_gb" in raw:
+            egress_cost_per_gb = cls._parse_non_negative_decimal(
+                raw["egress_cost_per_gb"], f"{context}.egress_cost_per_gb"
+            )
+        else:
+            egress_cost_per_gb = Decimal("0")
+
         return NetworkProfile(
             name=name,
             latency_ms=latency_ms,
             description=description,
+            egress_cost_per_gb=egress_cost_per_gb,
         )
 
     @staticmethod
@@ -376,5 +396,40 @@ class CloudCatalog:
 
         if decimal_val < Decimal("0"):
             raise SLACatalogError(f"Field '{field_name}' cannot be negative ({decimal_val}).")
+
+        return decimal_val
+
+    @staticmethod
+    def _parse_availability_pct(value: Any, field_name: str) -> Decimal:
+        """
+        Validate and convert an availability SLA value to an exact Decimal in (0, 100].
+
+        Args:
+            value (Any): Numeric value representing percentage.
+            field_name (str): Field label used in error diagnostics.
+
+        Returns:
+            Decimal: Validated availability percentage.
+
+        Raises:
+            SLACatalogError: If value is boolean, non-numeric, non-finite, or not in (0, 100].
+        """
+        if isinstance(value, bool):
+            raise SLACatalogError(f"Field '{field_name}' must be numeric, not boolean.")
+
+        if isinstance(value, float):
+            decimal_val = Decimal(str(value))
+        elif isinstance(value, (int, Decimal)):
+            decimal_val = Decimal(value)
+        else:
+            raise SLACatalogError(f"Field '{field_name}' must be numeric.")
+
+        if not decimal_val.is_finite():
+            raise SLACatalogError(f"Field '{field_name}' must be a finite number.")
+
+        if decimal_val <= Decimal("0") or decimal_val > Decimal("100"):
+            raise SLACatalogError(
+                f"Field '{field_name}' must be greater than 0 and at most 100 ({decimal_val})."
+            )
 
         return decimal_val

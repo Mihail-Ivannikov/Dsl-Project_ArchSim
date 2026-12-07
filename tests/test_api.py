@@ -82,9 +82,12 @@ def test_catalog_endpoint(client: TestClient) -> None:
     data = response.json()
     assert "aws" in data["providers"]
     assert "azure" in data["providers"]
+    assert "gcp" in data["providers"]
     assert data["providers"]["aws"]["ec2-t3.small"]["monthly_base_cost"] == 15.18
+    assert data["providers"]["aws"]["ec2-t3.small"]["availability_pct"] == 99.5
+    assert data["providers"]["gcp"]["cloud-load-balancer"]["availability_pct"] == 99.99
     assert data["networks"]["vpc-internal"]["latency_ms"] == 1
-
+    assert data["networks"]["cdn-edge"]["egress_cost_per_gb"] == 0.085
 
 def test_analyze_ecommerce_cloud_p95_and_p50(client: TestClient) -> None:
     res_p95 = client.post("/api/analyze", json={"source": ECOMMERCE_CLOUD_SOURCE})
@@ -215,7 +218,7 @@ def test_analyze_syntax_error_returns_422(client: TestClient) -> None:
 
 def test_analyze_semantic_error_accumulation_returns_422(client: TestClient) -> None:
     bad_semantic = """
-    node App { provider: "gcp" service: "cloud-run" }
+    node App { provider: "oracle" service: "cloud-compute" }
     connection App -> MissingDB { network: "bad-net" }
     """
     response = client.post("/api/analyze", json={"source": bad_semantic})
@@ -225,7 +228,6 @@ def test_analyze_semantic_error_accumulation_returns_422(client: TestClient) -> 
     assert len(data["diagnostics"]) == 3
     assert all(d["stage"] == "semantic" for d in data["diagnostics"])
     assert all(d["line"] is not None and d["column"] is not None for d in data["diagnostics"])
-
 
 def test_analyze_non_existent_flow_returns_422_execution_error(client: TestClient) -> None:
     response = client.post(

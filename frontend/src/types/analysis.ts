@@ -66,6 +66,7 @@ export interface GraphNodeData {
   category: string;
   icon: string;
   runtime: string | null;
+  port?: number | null;
   specs: string;
   storage_gb: number;
   monthly_cost: number;
@@ -74,7 +75,6 @@ export interface GraphNodeData {
   latency_p95: number;
   is_active_in_flow: boolean;
   is_bottleneck: boolean;
-  port: number | null;
 }
 
 export interface GraphNodePayload {
@@ -135,11 +135,13 @@ export interface ServiceProfile {
   base_latency_p50: number;
   base_latency_p95: number;
   specs: string;
+  availability_pct: number;
 }
 
 export interface NetworkProfile {
   latency_ms: number;
   description: string;
+  egress_cost_per_gb: number;
 }
 
 export interface CatalogResponse {

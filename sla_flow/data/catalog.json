@@ -9,7 +9,30 @@
         "cost_per_million_requests": 1.0,
         "base_latency_p50": 15,
         "base_latency_p95": 30,
+        "availability_pct": 99.95,
         "specs": "Managed HTTP API"
+      },
+      "alb": {
+        "category": "load_balancer",
+        "icon": "aws-alb",
+        "monthly_base_cost": 16.2,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 3,
+        "base_latency_p95": 8,
+        "availability_pct": 99.99,
+        "specs": "Application Load Balancer"
+      },
+      "cloudfront-cdn": {
+        "category": "cdn",
+        "icon": "aws-cloudfront",
+        "monthly_base_cost": 0.0,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.75,
+        "base_latency_p50": 12,
+        "base_latency_p95": 25,
+        "availability_pct": 99.99,
+        "specs": "CloudFront Global CDN"
       },
       "ec2-t3.small": {
         "category": "compute",
@@ -19,6 +42,7 @@
         "cost_per_million_requests": 0.0,
         "base_latency_p50": 8,
         "base_latency_p95": 20,
+        "availability_pct": 99.5,
         "specs": "2 vCPU, 2GB RAM"
       },
       "ec2-t3.medium": {
@@ -29,7 +53,19 @@
         "cost_per_million_requests": 0.0,
         "base_latency_p50": 6,
         "base_latency_p95": 15,
+        "availability_pct": 99.5,
         "specs": "2 vCPU, 4GB RAM"
+      },
+      "ecs-fargate": {
+        "category": "compute",
+        "icon": "aws-ecs",
+        "monthly_base_cost": 29.15,
+        "storage_cost_per_gb": 0.08,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 6,
+        "base_latency_p95": 16,
+        "availability_pct": 99.99,
+        "specs": "Serverless Container 1vCPU 2GB"
       },
       "elasticache-redis-cache.t3.micro": {
         "category": "cache",
@@ -39,6 +75,7 @@
         "cost_per_million_requests": 0.0,
         "base_latency_p50": 2,
         "base_latency_p95": 6,
+        "availability_pct": 99.9,
         "specs": "2 vCPU, 0.5GB RAM"
       },
       "rds-postgres-db.t3.micro": {
@@ -49,6 +86,7 @@
         "cost_per_million_requests": 0.0,
         "base_latency_p50": 12,
         "base_latency_p95": 45,
+        "availability_pct": 99.5,
         "specs": "2 vCPU, 1GB RAM"
       },
       "rds-postgres-db.t3.small": {
@@ -59,6 +97,7 @@
         "cost_per_million_requests": 0.0,
         "base_latency_p50": 8,
         "base_latency_p95": 28,
+        "availability_pct": 99.5,
         "specs": "2 vCPU, 2GB RAM"
       },
       "s3-standard": {
@@ -69,7 +108,19 @@
         "cost_per_million_requests": 0.0,
         "base_latency_p50": 25,
         "base_latency_p95": 60,
+        "availability_pct": 99.99,
         "specs": "Object Storage"
+      },
+      "sqs-standard": {
+        "category": "queue",
+        "icon": "aws-sqs",
+        "monthly_base_cost": 0.0,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.4,
+        "base_latency_p50": 5,
+        "base_latency_p95": 15,
+        "availability_pct": 99.9,
+        "specs": "Managed Message Queue"
       },
       "lambda-standard": {
         "category": "serverless",
@@ -79,10 +130,44 @@
         "cost_per_million_requests": 0.2,
         "base_latency_p50": 20,
         "base_latency_p95": 120,
+        "availability_pct": 99.95,
         "specs": "Serverless Function (512MB)"
       }
     },
     "azure": {
+      "azure-api-management": {
+        "category": "gateway",
+        "icon": "azure-api-management",
+        "monthly_base_cost": 48.0,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 3.5,
+        "base_latency_p50": 14,
+        "base_latency_p95": 28,
+        "availability_pct": 99.95,
+        "specs": "Managed API Gateway"
+      },
+      "azure-app-gateway": {
+        "category": "load_balancer",
+        "icon": "azure-app-gateway",
+        "monthly_base_cost": 18.25,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 4,
+        "base_latency_p95": 10,
+        "availability_pct": 99.95,
+        "specs": "Application Gateway v2"
+      },
+      "azure-cdn": {
+        "category": "cdn",
+        "icon": "azure-cdn",
+        "monthly_base_cost": 0.0,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.65,
+        "base_latency_p50": 14,
+        "base_latency_p95": 28,
+        "availability_pct": 99.9,
+        "specs": "Standard Microsoft CDN"
+      },
       "vm-b1s": {
         "category": "compute",
         "icon": "azure-vm",
@@ -91,7 +176,30 @@
         "cost_per_million_requests": 0.0,
         "base_latency_p50": 10,
         "base_latency_p95": 25,
+        "availability_pct": 99.5,
         "specs": "1 vCPU, 1GB RAM"
+      },
+      "vm-b2s": {
+        "category": "compute",
+        "icon": "azure-vm",
+        "monthly_base_cost": 30.37,
+        "storage_cost_per_gb": 0.05,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 7,
+        "base_latency_p95": 18,
+        "availability_pct": 99.5,
+        "specs": "2 vCPU, 4GB RAM"
+      },
+      "azure-redis-basic": {
+        "category": "cache",
+        "icon": "azure-redis",
+        "monthly_base_cost": 16.06,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 2,
+        "base_latency_p95": 7,
+        "availability_pct": 99.9,
+        "specs": "C0 250MB Cache"
       },
       "azure-sql-basic": {
         "category": "database",
@@ -101,6 +209,7 @@
         "cost_per_million_requests": 0.0,
         "base_latency_p50": 15,
         "base_latency_p95": 50,
+        "availability_pct": 99.99,
         "specs": "5 DTU, Basic Tier"
       },
       "azure-blob-standard": {
@@ -111,66 +220,142 @@
         "cost_per_million_requests": 0.0,
         "base_latency_p50": 22,
         "base_latency_p95": 55,
+        "availability_pct": 99.99,
         "specs": "Hot Object Storage"
+      },
+      "azure-service-bus": {
+        "category": "queue",
+        "icon": "azure-service-bus",
+        "monthly_base_cost": 9.81,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.05,
+        "base_latency_p50": 6,
+        "base_latency_p95": 18,
+        "availability_pct": 99.9,
+        "specs": "Standard Service Bus"
+      },
+      "azure-functions": {
+        "category": "serverless",
+        "icon": "azure-functions",
+        "monthly_base_cost": 0.0,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.2,
+        "base_latency_p50": 18,
+        "base_latency_p95": 110,
+        "availability_pct": 99.95,
+        "specs": "Consumption Plan"
+      }
+    },
+    "gcp": {
+      "cloud-load-balancer": {
+        "category": "load_balancer",
+        "icon": "gcp-lb",
+        "monthly_base_cost": 18.26,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 3,
+        "base_latency_p95": 9,
+        "availability_pct": 99.99,
+        "specs": "Global External HTTP(S) LB"
+      },
+      "cloud-run": {
+        "category": "compute",
+        "icon": "gcp-cloud-run",
+        "monthly_base_cost": 0.0,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.4,
+        "base_latency_p50": 10,
+        "base_latency_p95": 35,
+        "availability_pct": 99.95,
+        "specs": "Serverless Container Service"
+      },
+      "cloud-functions": {
+        "category": "serverless",
+        "icon": "gcp-functions",
+        "monthly_base_cost": 0.0,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.4,
+        "base_latency_p50": 18,
+        "base_latency_p95": 105,
+        "availability_pct": 99.95,
+        "specs": "Cloud Functions 2nd Gen"
+      },
+      "cloud-sql-postgres": {
+        "category": "database",
+        "icon": "gcp-sql",
+        "monthly_base_cost": 25.55,
+        "storage_cost_per_gb": 0.17,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 10,
+        "base_latency_p95": 32,
+        "availability_pct": 99.95,
+        "specs": "db-f1-micro PostgreSQL"
+      },
+      "memorystore-redis": {
+        "category": "cache",
+        "icon": "gcp-redis",
+        "monthly_base_cost": 35.77,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 2,
+        "base_latency_p95": 5,
+        "availability_pct": 99.9,
+        "specs": "1GB Basic Tier Redis"
+      },
+      "pubsub-topic": {
+        "category": "queue",
+        "icon": "gcp-pubsub",
+        "monthly_base_cost": 0.0,
+        "storage_cost_per_gb": 0.0,
+        "cost_per_million_requests": 0.4,
+        "base_latency_p50": 6,
+        "base_latency_p95": 18,
+        "availability_pct": 99.95,
+        "specs": "Pub/Sub Messaging Topic"
+      },
+      "cloud-storage": {
+        "category": "storage",
+        "icon": "gcp-storage",
+        "monthly_base_cost": 0.0,
+        "storage_cost_per_gb": 0.02,
+        "cost_per_million_requests": 0.0,
+        "base_latency_p50": 22,
+        "base_latency_p95": 55,
+        "availability_pct": 99.99,
+        "specs": "Standard Regional Storage"
       }
     }
   },
   "networks": {
     "vpc-internal": {
       "latency_ms": 1,
+      "egress_cost_per_gb": 0.0,
       "description": "Same-AZ private VPC link"
     },
     "aws-backbone": {
       "latency_ms": 5,
-      "description": "Regional AWS managed backbone"
+      "egress_cost_per_gb": 0.01,
+      "description": "Regional cloud managed backbone"
     },
     "public-to-vpc": {
       "latency_ms": 25,
+      "egress_cost_per_gb": 0.09,
       "description": "Public internet ingress to VPC"
     },
     "cross-region": {
       "latency_ms": 75,
+      "egress_cost_per_gb": 0.02,
       "description": "Inter-region WAN link"
+    },
+    "cdn-edge": {
+      "latency_ms": 12,
+      "egress_cost_per_gb": 0.085,
+      "description": "Global CDN edge to origin link"
+    },
+    "queue-async-handoff": {
+      "latency_ms": 4,
+      "egress_cost_per_gb": 0.0,
+      "description": "Asynchronous message broker handoff"
     }
-  },
-  "vm-b2s": {
-    "category": "compute",
-    "icon": "azure-vm",
-    "monthly_base_cost": 30.37,
-    "storage_cost_per_gb": 0.05,
-    "cost_per_million_requests": 0.0,
-    "base_latency_p50": 7,
-    "base_latency_p95": 18,
-    "specs": "2 vCPU, 4GB RAM"
-  },
-  "azure-api-management": {
-    "category": "gateway",
-    "icon": "azure-api-management",
-    "monthly_base_cost": 48.0,
-    "storage_cost_per_gb": 0.0,
-    "cost_per_million_requests": 3.5,
-    "base_latency_p50": 14,
-    "base_latency_p95": 28,
-    "specs": "Managed API Gateway"
-  },
-  "azure-redis-basic": {
-    "category": "cache",
-    "icon": "azure-redis",
-    "monthly_base_cost": 16.06,
-    "storage_cost_per_gb": 0.0,
-    "cost_per_million_requests": 0.0,
-    "base_latency_p50": 2,
-    "base_latency_p95": 7,
-    "specs": "C0 250MB Cache"
-  },
-  "azure-functions": {
-    "category": "serverless",
-    "icon": "azure-functions",
-    "monthly_base_cost": 0.0,
-    "storage_cost_per_gb": 0.0,
-    "cost_per_million_requests": 0.2,
-    "base_latency_p50": 18,
-    "base_latency_p95": 110,
-    "specs": "Consumption Plan"
   }
 }

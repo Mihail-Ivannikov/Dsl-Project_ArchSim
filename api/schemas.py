@@ -60,6 +60,7 @@ class GraphNodeDataSchema(BaseModel):
     category: str
     icon: str
     runtime: str | None
+    port: int | None = None
     specs: str
     storage_gb: int
     monthly_cost: float
@@ -68,7 +69,6 @@ class GraphNodeDataSchema(BaseModel):
     latency_p95: int
     is_active_in_flow: bool
     is_bottleneck: bool
-    port: int | None = None 
 
 
 class GraphNodeSchema(BaseModel):
@@ -129,11 +129,13 @@ class ServiceProfileSchema(BaseModel):
     base_latency_p50: int
     base_latency_p95: int
     specs: str
+    availability_pct: float = 99.9
 
 
 class NetworkProfileSchema(BaseModel):
     latency_ms: int
     description: str
+    egress_cost_per_gb: float = 0.0
 
 
 class CatalogResponse(BaseModel):

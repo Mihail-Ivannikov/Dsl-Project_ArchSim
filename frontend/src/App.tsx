@@ -17,7 +17,7 @@ import {
 import { ArchitectureCanvas } from "./components/ArchitectureCanvas";
 import { DslEditor } from "./components/DslEditor";
 import { MetricsDashboard } from "./components/MetricsDashboard";
-import { DSL_PRESETS, NEW_SCHEMA_TEMPLATE, type DslPreset } from "./data/presets";
+import { DSL_PRESETS, type DslPreset } from "./data/presets";
 import type {
   AnalyzeResponse,
   CatalogResponse,
@@ -26,8 +26,11 @@ import type {
   Percentile,
   SavedProject,
 } from "./types/analysis";
+import { buildUniqueNodeName, extractDeclaredNodeNames, isSyntaxReadyForFastCompile } from "./utils/slafHints";
+import * as slafPatcher from "./utils/slafPatcher";
 
-const DEBOUNCE_MS = 300;
+const FAST_DEBOUNCE_MS = 600;
+const GRACE_DEBOUNCE_MS = 2200;
 const STORAGE_KEY = "archsim_saved_projects_v2";
 
 function loadSavedProjects(): SavedProject[] {
@@ -55,10 +58,16 @@ export const App: FC = () => {
   const [percentile, setPercentile] = useState<Percentile>("p95");
   const [layoutDirection, setLayoutDirection] = useState<LayoutDirection>("LR");
 
+  // Manual canvas coordinates mapping to coexist with Dagre
+  const [userPositions, setUserPositions] = useState<Record<string, { x: number; y: number }>>({});
+
   const [leftOpen, setLeftOpen] = useState<boolean>(true);
   const [rightOpen, setRightOpen] = useState<boolean>(true);
   const [layoutEpoch, setLayoutEpoch] = useState<number>(0);
+
+  const [autoCompile, setAutoCompile] = useState<boolean>(true);
   const [compileTick, setCompileTick] = useState<number>(0);
+  const [isWaitingToCompile, setIsWaitingToCompile] = useState<boolean>(false);
 
   const [analysis, setAnalysis] = useState<AnalyzeResponse | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticItem[]>([]);
@@ -66,30 +75,54 @@ export const App: FC = () => {
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
 
-  const prevSourceRef = useRef<string>(source);
+  const isFirstMountRef = useRef<boolean>(true);
+  const prevCompileTickRef = useRef<number>(compileTick);
+  const prevFlowRef = useRef<string | null>(selectedFlow);
+  const prevPctRef = useRef<Percentile>(percentile);
 
   useEffect(() => {
     const controller = new AbortController();
     fetchCatalog(controller.signal)
       .then((data) => setCatalog(data))
       .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === "AbortError") {
-          return;
-        }
+        if (err instanceof DOMException && err.name === "AbortError") return;
         setNetworkError("Unable to reach ArchSim API backend.");
       });
-
     return () => controller.abort();
   }, []);
 
   useEffect(() => {
-    const sourceChanged = prevSourceRef.current !== source;
-    prevSourceRef.current = source;
+    const isInitial = isFirstMountRef.current;
+    isFirstMountRef.current = false;
 
-    const delay = sourceChanged ? DEBOUNCE_MS : 0;
+    const immediateTrigger =
+      isInitial ||
+      compileTick !== prevCompileTickRef.current ||
+      selectedFlow !== prevFlowRef.current ||
+      percentile !== prevPctRef.current;
+
+    prevCompileTickRef.current = compileTick;
+    prevFlowRef.current = selectedFlow;
+    prevPctRef.current = percentile;
+
+    if (!immediateTrigger && !autoCompile) {
+      setIsWaitingToCompile(false);
+      return;
+    }
+
+    let delay = 0;
+    if (!immediateTrigger) {
+      const ready = isSyntaxReadyForFastCompile(source);
+      delay = ready ? FAST_DEBOUNCE_MS : GRACE_DEBOUNCE_MS;
+      setIsWaitingToCompile(!ready);
+    } else {
+      setIsWaitingToCompile(false);
+    }
+
     const controller = new AbortController();
 
     const timer = window.setTimeout(async () => {
+      setIsWaitingToCompile(false);
       setIsLoading(true);
       try {
         const result = await analyzeArchitecture(
@@ -104,9 +137,7 @@ export const App: FC = () => {
           setAvailableFlows(result.flows.map((f) => f.flow_name));
         }
       } catch (err: unknown) {
-        if (err instanceof DOMException && err.name === "AbortError") {
-          return;
-        }
+        if (err instanceof DOMException && err.name === "AbortError") return;
         if (err instanceof ApiDiagnosticsError) {
           const isMissingSelectedFlow =
             selectedFlow !== null &&
@@ -134,7 +165,7 @@ export const App: FC = () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [source, selectedFlow, percentile, compileTick]);
+  }, [source, selectedFlow, percentile, compileTick, autoCompile]);
 
   const toggleLeftPanel = useCallback((): void => {
     setLeftOpen((prev) => !prev);
@@ -147,9 +178,128 @@ export const App: FC = () => {
   }, []);
 
   const handleCompileNow = useCallback((): void => {
-    prevSourceRef.current = source;
     setCompileTick((n) => n + 1);
-  }, [source]);
+  }, []);
+
+  const handleResetLayout = useCallback((): void => {
+    setUserPositions({});
+    setLayoutEpoch((n) => n + 1);
+  }, []);
+
+  const handleNodePositionChange = useCallback((id: string, pos: { x: number; y: number }): void => {
+    setUserPositions((prev) => ({ ...prev, [id]: pos }));
+  }, []);
+
+  // Bi-directional Visual Patching Operations
+  const handleDropService = useCallback(
+    (params: { provider: string; service: string; category: string; x: number; y: number }): void => {
+      const declared = extractDeclaredNodeNames(source);
+      const baseName = `${params.provider.toUpperCase()}_${params.service.replace(/[^a-zA-Z0-9]+/g, "_")}`;
+      const uniqueName = buildUniqueNodeName(baseName, declared);
+
+      setUserPositions((prev) => ({ ...prev, [uniqueName]: { x: params.x, y: params.y } }));
+      const updated = slafPatcher.insertNode(source, {
+        name: uniqueName,
+        provider: params.provider,
+        service: params.service,
+        port: params.category === "gateway" ? 443 : params.category === "compute" ? 8080 : null,
+      });
+      setSource(updated);
+      setSelectedPresetKey("custom");
+      setCompileTick((n) => n + 1);
+    },
+    [source]
+  );
+
+  const handleConnectEdge = useCallback(
+    (params: { source: string; target: string; network?: string; latency?: number; addStepToFlow?: string | null }): void => {
+      const updated = slafPatcher.insertConnection(source, params);
+      setSource(updated);
+      setSelectedPresetKey("custom");
+      setCompileTick((n) => n + 1);
+    },
+    [source]
+  );
+
+  const handleUpdateNodeAttr = useCallback(
+    (nodeName: string, attr: string, value: string | number | null): void => {
+      const updated = slafPatcher.updateNodeAttribute(source, nodeName, attr, value);
+      setSource(updated);
+      setSelectedPresetKey("custom");
+      setCompileTick((n) => n + 1);
+    },
+    [source]
+  );
+
+  const handleRenameNode = useCallback(
+    (oldName: string, newName: string): void => {
+      const updated = slafPatcher.renameNode(source, oldName, newName);
+      setUserPositions((prev) => {
+        const next = { ...prev };
+        if (next[oldName]) {
+          next[newName] = next[oldName];
+          delete next[oldName];
+        }
+        return next;
+      });
+      setSource(updated);
+      setSelectedPresetKey("custom");
+      setCompileTick((n) => n + 1);
+    },
+    [source]
+  );
+
+  const handleDeleteNode = useCallback(
+    (nodeName: string): void => {
+      const updated = slafPatcher.deleteNodeCascade(source, nodeName);
+      setUserPositions((prev) => {
+        const next = { ...prev };
+        delete next[nodeName];
+        return next;
+      });
+      setSource(updated);
+      setSelectedPresetKey("custom");
+      setCompileTick((n) => n + 1);
+    },
+    [source]
+  );
+
+  const handleUpdateEdge = useCallback(
+    (sourceNode: string, targetNode: string, network: string | null, latency: number | null): void => {
+      const stripped = slafPatcher.deleteConnection(source, sourceNode, targetNode, false);
+      const updated = slafPatcher.insertConnection(stripped, {
+        source: sourceNode,
+        target: targetNode,
+        network: network ?? undefined,
+        latency: latency ?? undefined,
+      });
+      setSource(updated);
+      setSelectedPresetKey("custom");
+      setCompileTick((n) => n + 1);
+    },
+    [source]
+  );
+
+  const handleDeleteEdge = useCallback(
+    (sourceNode: string, targetNode: string): void => {
+      const updated = slafPatcher.deleteConnection(source, sourceNode, targetNode, true);
+      setSource(updated);
+      setSelectedPresetKey("custom");
+      setCompileTick((n) => n + 1);
+    },
+    [source]
+  );
+
+  const handleCreateFlow = useCallback(
+    (params: { name: string; maxLatency?: number | null; maxBudget?: number | null; steps: Array<{ source: string; target: string }> }): void => {
+      const updated = slafPatcher.insertFlow(source, params);
+      setSource(updated);
+      setSelectedPresetKey("custom");
+      setSelectedFlow(params.name);
+      setCompileTick((n) => n + 1);
+    },
+    [source]
+  );
 
   const handleSelectPreset = (preset: DslPreset): void => {
     setProjectName(preset.name);
@@ -157,7 +307,9 @@ export const App: FC = () => {
     setSelectedFlow(null);
     setAvailableFlows([]);
     setDiagnostics([]);
+    setUserPositions({});
     setSource(preset.source);
+    setCompileTick((n) => n + 1);
   };
 
   const handleSelectSavedProject = (project: SavedProject): void => {
@@ -166,18 +318,22 @@ export const App: FC = () => {
     setSelectedFlow(null);
     setAvailableFlows([]);
     setDiagnostics([]);
+    setUserPositions({});
     setSource(project.source);
+    setCompileTick((n) => n + 1);
   };
 
-  const handleNewSchema = (): void => {
-    const newName = `schema-${savedProjects.length + 1}`;
+  const handleNewBlankPage = (): void => {
+    const newName = `blank-schema-${savedProjects.length + 1}`;
     setProjectName(newName);
     setSelectedPresetKey("custom");
     setSelectedFlow(null);
     setAvailableFlows([]);
     setDiagnostics([]);
-    setSource(NEW_SCHEMA_TEMPLATE);
+    setUserPositions({});
+    setSource("");
     setLeftOpen(true);
+    setCompileTick((n) => n + 1);
   };
 
   const handleSaveProject = (): void => {
@@ -197,7 +353,7 @@ export const App: FC = () => {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
     } catch {
-      // Ignore storage quota errors
+      // Ignore quota
     }
 
     const blob = new Blob([source], { type: "text/plain;charset=utf-8" });
@@ -215,14 +371,16 @@ export const App: FC = () => {
   };
 
   const handleInsertSnippet = (snippet: string): void => {
-    setSource((prev) => `${prev.trimEnd()}\n${snippet}\n`);
+    setSource((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${snippet}\n` : `${snippet}\n`));
+    setSelectedPresetKey("custom");
     setLeftOpen(true);
+    setCompileTick((n) => n + 1);
   };
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-3">
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2">
           <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
             <Cpu className="h-4 w-4" />
           </div>
@@ -238,32 +396,23 @@ export const App: FC = () => {
             value={projectName}
             onChange={(e) => setProjectName(e.target.value)}
             placeholder="project-name"
-            className="w-44 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+            className="w-40 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs text-slate-100 focus:border-sky-500 focus:outline-none sm:w-48"
           />
+
           <button
             type="button"
-            onClick={toggleLeftPanel}
-            className={`flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 font-medium transition ${
-              leftOpen
-                ? "border-sky-500/60 bg-sky-500/15 text-sky-200"
-                : "border-slate-700 bg-slate-800 text-slate-400 hover:text-white"
-            }`}
-          >
-            <PanelLeft className="h-3.5 w-3.5" />
-            <span>Editor</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleNewSchema}
+            onClick={handleNewBlankPage}
+            title="Start a completely blank .slaf schema"
             className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-sky-500 hover:text-white"
           >
             <FilePlus2 className="h-3.5 w-3.5 text-sky-400" />
-            <span>New</span>
+            <span>Blank</span>
           </button>
 
           <button
             type="button"
             onClick={handleSaveProject}
+            title="Save to browser and download .slaf file"
             className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-emerald-600/60 bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25"
           >
             {justSaved ? (
@@ -329,12 +478,17 @@ export const App: FC = () => {
             selectedPresetKey={selectedPresetKey}
             savedProjects={savedProjects}
             diagnostics={diagnostics}
+            catalog={catalog}
+            autoCompile={autoCompile}
+            isWaitingToCompile={isWaitingToCompile}
             isLoading={isLoading}
             onChange={(val) => {
               setSource(val);
               setSelectedPresetKey("custom");
             }}
+            onToggleAutoCompile={() => setAutoCompile((prev) => !prev)}
             onCompileNow={handleCompileNow}
+            onInsertSnippet={handleInsertSnippet}
             onSelectPreset={handleSelectPreset}
             onSelectSavedProject={handleSelectSavedProject}
             onCollapse={toggleLeftPanel}
@@ -342,6 +496,7 @@ export const App: FC = () => {
         )}
 
         <ArchitectureCanvas
+          source={source}
           graph={analysis?.graph ?? null}
           percentile={percentile}
           direction={layoutDirection}
@@ -350,12 +505,25 @@ export const App: FC = () => {
           catalog={catalog}
           leftOpen={leftOpen}
           rightOpen={rightOpen}
+          activeFlow={selectedFlow ?? analysis?.active_flow ?? null}
+          userPositions={userPositions}
+          onNodePositionChange={handleNodePositionChange}
+          onResetLayout={handleResetLayout}
           onToggleLeft={toggleLeftPanel}
           onToggleRight={toggleRightPanel}
           onToggleDirection={() =>
             setLayoutDirection((prev) => (prev === "LR" ? "TB" : "LR"))
           }
+          onDropService={handleDropService}
+          onConnectEdge={handleConnectEdge}
+          onUpdateNodeAttr={handleUpdateNodeAttr}
+          onRenameNode={handleRenameNode}
+          onDeleteNode={handleDeleteNode}
+          onUpdateEdge={handleUpdateEdge}
+          onDeleteEdge={handleDeleteEdge}
+          onCreateFlow={handleCreateFlow}
           onInsertSnippet={handleInsertSnippet}
+          onLoadStarterPreset={() => handleSelectPreset(DSL_PRESETS[0])}
         />
 
         {rightOpen && (

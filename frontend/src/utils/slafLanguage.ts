@@ -1,7 +1,15 @@
 import type * as Monaco from "monaco-editor";
+import type { CatalogResponse } from "../types/analysis";
 
 export const SLAF_LANGUAGE_ID = "slaf";
 export const SLAF_THEME_ID = "slaf-dark";
+
+let cachedCatalog: CatalogResponse | null = null;
+let completionRegistered = false;
+
+export function setCatalogForAutocomplete(catalog: CatalogResponse | null): void {
+  cachedCatalog = catalog;
+}
 
 export function registerSlafLanguage(monaco: typeof Monaco): void {
   const alreadyRegistered = monaco.languages
@@ -23,7 +31,16 @@ export function registerSlafLanguage(monaco: typeof Monaco): void {
     monaco.languages.setMonarchTokensProvider(SLAF_LANGUAGE_ID, {
       keywords: ["component", "node", "connection", "flow", "contract", "step"],
       contractKeywords: ["SLA", "Budget", "max", "month"],
-      attributes: ["provider", "service", "runtime", "port", "storage", "latency", "cost", "network"],
+      attributes: [
+        "provider",
+        "service",
+        "runtime",
+        "port",
+        "storage",
+        "latency",
+        "cost",
+        "network",
+      ],
       tokenizer: {
         root: [
           [/\/\/.*$/, "comment"],
@@ -46,6 +63,72 @@ export function registerSlafLanguage(monaco: typeof Monaco): void {
           ],
           [/\s+/, "white"],
         ],
+      },
+    });
+  }
+
+  if (!completionRegistered) {
+    completionRegistered = true;
+    monaco.languages.registerCompletionItemProvider(SLAF_LANGUAGE_ID, {
+      provideCompletionItems: (model, position) => {
+        const word = model.getWordUntilPosition(position);
+        const range: Monaco.IRange = {
+          startLineNumber: position.lineNumber,
+          endLineNumber: position.lineNumber,
+          startColumn: word.startColumn,
+          endColumn: word.endColumn,
+        };
+
+        const suggestions: Monaco.languages.CompletionItem[] = [
+          ...["node", "component", "connection", "flow", "contract", "step", "SLA", "Budget", "max", "month"].map(
+            (kw) => ({
+              label: kw,
+              kind: monaco.languages.CompletionItemKind.Keyword,
+              insertText: kw,
+              range,
+            })
+          ),
+          ...["provider", "service", "runtime", "port", "storage", "latency", "cost", "network"].map(
+            (attr) => ({
+              label: `${attr}:`,
+              kind: monaco.languages.CompletionItemKind.Property,
+              insertText: `${attr}: `,
+              range,
+            })
+          ),
+        ];
+
+        if (cachedCatalog) {
+          for (const [provider, services] of Object.entries(cachedCatalog.providers)) {
+            suggestions.push({
+              label: `"${provider}"`,
+              kind: monaco.languages.CompletionItemKind.Value,
+              insertText: `"${provider}"`,
+              detail: `Cloud Provider (${provider.toUpperCase()})`,
+              range,
+            });
+            for (const [svcName, profile] of Object.entries(services)) {
+              suggestions.push({
+                label: `"${svcName}"`,
+                kind: monaco.languages.CompletionItemKind.Value,
+                insertText: `"${svcName}"`,
+                detail: `${provider.toUpperCase()} ${profile.category} ($${profile.monthly_base_cost}/mo)`,
+                range,
+              });
+            }
+          }
+          for (const [netName, net] of Object.entries(cachedCatalog.networks)) {
+            suggestions.push({
+              label: `"${netName}"`,
+              kind: monaco.languages.CompletionItemKind.Value,
+              insertText: `"${netName}"`,
+              detail: `Network (${net.latency_ms}ms) - ${net.description}`,
+              range,
+            });
+          }
+        }
+
+        return { suggestions };
       },
     });
   }

@@ -457,3 +457,31 @@ def test_cli_end_to_end_subprocess() -> None:
     assert "PASS (128ms / 150ms max)" in proc_v2.stdout
     assert "Budget     : PASS ($51.08 / $80.00 max)" in proc_v2.stdout
     assert "Total Monthly Cost: $51.08/month" in proc_v2.stdout
+
+def test_cli_strict_flag_fails_on_critical_linter_findings(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str]
+) -> None:
+    slaf_file = tmp_path / "spof.slaf"
+    slaf_file.write_text(ECOMMERCE_CLOUD_SOURCE, encoding="utf-8")
+
+    # Without --strict: contracts pass -> exit 0, audit findings still displayed
+    exit_normal = main(["analyze", str(slaf_file)])
+    out_normal = capsys.readouterr()
+    assert exit_normal == ExitCode.PASS
+    assert "Architecture Audit Findings" in out_normal.out
+    assert "ARCH-002" in out_normal.out
+
+    # With --strict: CRITICAL SPOF findings cause exit 2
+    exit_strict = main(["analyze", str(slaf_file), "--strict"])
+    out_strict = capsys.readouterr()
+    assert exit_strict == ExitCode.ERROR
+    assert "ARCH-002" in out_strict.out
+
+    # JSON output includes structured findings list
+    exit_json = main(["analyze", str(slaf_file), "--json"])
+    out_json = capsys.readouterr()
+    assert exit_json == ExitCode.PASS
+    payload = json.loads(out_json.out)
+    assert len(payload["findings"]) >= 1
+    assert payload["findings"][0]["rule_id"] == "ARCH-002"

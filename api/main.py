@@ -15,8 +15,9 @@ from api.schemas import (
     GraphPayloadSchema,
     HealthResponse,
     TraceItemSchema,
-    LintFindingSchema
+    LintFindingSchema,
 )
+from sla_flow.linter import LintFinding
 from sla_flow.catalog import CloudCatalog
 from sla_flow.cost_engine import CostBreakdownItem, CostResult
 from sla_flow.engine import ExecutionResult, Percentile

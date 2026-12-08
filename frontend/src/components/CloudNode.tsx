@@ -6,6 +6,8 @@ import { CloudIcon } from "./CloudIcons";
 export const CloudNode: FC<NodeProps<CloudNodeViewData>> = ({ data }) => {
   const isHorizontal = data.layoutDirection === "LR";
   const activeLatency = data.activePercentile === "p50" ? data.latency_p50 : data.latency_p95;
+  const nodeFindings = data.findings ?? [];
+  const hasCriticalFinding = nodeFindings.some((f) => f.severity === "critical");
 
   const borderClass = data.is_bottleneck
     ? "border-red-500 bg-slate-900 bottleneck-pulse"
@@ -22,6 +24,19 @@ export const CloudNode: FC<NodeProps<CloudNodeViewData>> = ({ data }) => {
         position={isHorizontal ? Position.Left : Position.Top}
         className="!h-2.5 !w-2.5 !border-slate-950 !bg-sky-400"
       />
+
+      {nodeFindings.length > 0 && (
+        <span
+          title={nodeFindings.map((f) => `[${f.rule_id}] ${f.message}`).join("\n")}
+          className={`absolute -top-2.5 left-2 rounded-full border px-1.5 py-0.5 text-[9px] font-bold tracking-wider shadow ${
+            hasCriticalFinding
+              ? "border-red-400/60 bg-red-600 text-white"
+              : "border-amber-400/60 bg-amber-500 text-slate-950"
+          }`}
+        >
+          ⚠ {nodeFindings.length}
+        </span>
+      )}
 
       {data.is_bottleneck && (
         <span className="absolute -top-2.5 right-2 rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-bold tracking-wider text-white shadow">
@@ -40,14 +55,14 @@ export const CloudNode: FC<NodeProps<CloudNodeViewData>> = ({ data }) => {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className="truncate text-sm font-bold text-slate-100">{data.label}</span>
-            {data.port !== null && (
+            {data.port !== null && data.port !== undefined && (
               <span className="shrink-0 rounded bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-300">
                 :{data.port}
-                {data.replicas !== undefined && data.replicas > 1 && (
-                <span className="shrink-0 rounded bg-purple-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-purple-300">
-                  ×{data.replicas}
-                </span>
+              </span>
             )}
+            {data.replicas !== undefined && data.replicas > 1 && (
+              <span className="shrink-0 rounded bg-purple-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-purple-300">
+                ×{data.replicas}
               </span>
             )}
           </div>

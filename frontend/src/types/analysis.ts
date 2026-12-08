@@ -92,6 +92,18 @@ export interface GraphNodeData {
   is_bottleneck: boolean;
 }
 
+export type LintSeverity = "info" | "warning" | "critical";
+
+export interface LintFinding {
+  rule_id: string;
+  severity: LintSeverity;
+  message: string;
+  remediation: string;
+  line: number;
+  column: number;
+  target: string;
+}
+
 export interface GraphNodePayload {
   id: string;
   type: string;
@@ -129,6 +141,7 @@ export interface AnalyzeResponse {
   cost: CostSummary;
   flows: FlowResult[];
   graph: GraphPayload;
+  findings?: LintFinding[];
 }
 
 export interface DiagnosticItem {

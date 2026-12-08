@@ -5,6 +5,7 @@ import type {
   GraphNodeData,
   GraphNodePayload,
   LayoutDirection,
+  LintFinding,
   Percentile,
 } from "../types/analysis";
 
@@ -14,13 +15,15 @@ export const NODE_HEIGHT = 122;
 export interface CloudNodeViewData extends GraphNodeData {
   activePercentile: Percentile;
   layoutDirection: LayoutDirection;
+  findings?: LintFinding[];
 }
 
 export function buildLayoutedGraph(
   rawNodes: GraphNodePayload[],
   rawEdges: GraphEdgePayload[],
   direction: LayoutDirection,
-  activePercentile: Percentile
+  activePercentile: Percentile,
+  findings: LintFinding[] = []
 ): { nodes: Node<CloudNodeViewData>[]; edges: Edge[] } {
   if (rawNodes.length === 0) {
     return { nodes: [], edges: [] };
@@ -46,6 +49,13 @@ export function buildLayoutedGraph(
 
   dagre.layout(graph);
 
+  const findingsByTarget = new Map<string, LintFinding[]>();
+  for (const finding of findings) {
+    const list = findingsByTarget.get(finding.target) ?? [];
+    list.push(finding);
+    findingsByTarget.set(finding.target, list);
+  }
+
   const isHorizontal = direction === "LR";
 
   const nodes: Node<CloudNodeViewData>[] = rawNodes.map((node) => {
@@ -63,6 +73,7 @@ export function buildLayoutedGraph(
         ...node.data,
         activePercentile,
         layoutDirection: direction,
+        findings: findingsByTarget.get(node.id) ?? [],
       },
     };
   });
@@ -72,19 +83,26 @@ export function buildLayoutedGraph(
     const isActive = edge.data.is_active_in_flow;
     const isAsync = Boolean(edge.data.is_async);
     const isCached = Boolean(edge.data.is_cached);
+    const edgeFindings = findingsByTarget.get(`${edge.source} -> ${edge.target}`) ?? [];
+    const hasCriticalEdgeFinding = edgeFindings.some((f) => f.severity === "critical");
+
     const strokeColor = isBottleneck
       ? "#ef4444"
-      : isAsync
-        ? "#a855f7"
-        : isCached && isActive
-          ? "#10b981"
-          : isActive
-            ? "#38bdf8"
-            : "#475569";
+      : hasCriticalEdgeFinding
+        ? "#f59e0b"
+        : isAsync
+          ? "#a855f7"
+          : isCached && isActive
+            ? "#10b981"
+            : isActive
+              ? "#38bdf8"
+              : "#475569";
+
     const baseLabel = edge.data.network
       ? `${edge.data.latency_ms}ms · ${edge.data.network}`
       : `${edge.data.latency_ms}ms`;
-    const labelText = isAsync ? `${baseLabel} · async` : baseLabel;
+    const rawLabel = isAsync ? `${baseLabel} · async` : baseLabel;
+    const labelText = edgeFindings.length > 0 ? `⚠ ${rawLabel}` : rawLabel;
 
     return {
       id: edge.id,
@@ -95,16 +113,22 @@ export function buildLayoutedGraph(
       label: labelText,
       style: {
         stroke: strokeColor,
-        strokeWidth: isBottleneck ? 3 : isActive ? 2.25 : 1.5,
+        strokeWidth: isBottleneck ? 3 : hasCriticalEdgeFinding || isActive ? 2.25 : 1.5,
         strokeDasharray: isAsync ? "6 4" : isActive ? undefined : "5 5",
       },
       labelStyle: {
-        fill: isBottleneck ? "#fecaca" : isActive ? "#e0f2fe" : "#94a3b8",
-        fontWeight: isBottleneck ? 700 : 600,
+        fill: isBottleneck
+          ? "#fecaca"
+          : hasCriticalEdgeFinding
+            ? "#fde68a"
+            : isActive
+              ? "#e0f2fe"
+              : "#94a3b8",
+        fontWeight: isBottleneck || hasCriticalEdgeFinding ? 700 : 600,
         fontSize: 11,
       },
       labelBgStyle: {
-        fill: isBottleneck ? "#450a0a" : "#0f172a",
+        fill: isBottleneck ? "#450a0a" : hasCriticalEdgeFinding ? "#451a03" : "#0f172a",
         fillOpacity: 0.92,
         stroke: strokeColor,
         strokeWidth: 1,
@@ -117,7 +141,10 @@ export function buildLayoutedGraph(
         width: 18,
         height: 18,
       },
-      data: edge.data,
+      data: {
+        ...edge.data,
+        findings: edgeFindings,
+      },
     };
   });
 

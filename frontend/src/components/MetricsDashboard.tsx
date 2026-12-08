@@ -1,6 +1,7 @@
 import type { FC, ReactElement } from "react";
 import {
   Activity,
+  AlertTriangle,
   CheckCircle2,
   Clock,
   DollarSign,
@@ -109,6 +110,10 @@ export const MetricsDashboard: FC<MetricsDashboardProps> = ({
       ? activeFlow.cold_miss_latency_p50
       : activeFlow.cold_miss_latency_p95
     : 0;
+
+  const findings = analysis?.findings ?? [];
+  const criticalCount = findings.filter((f) => f.severity === "critical").length;
+  const warningCount = findings.filter((f) => f.severity === "warning").length;
 
   let cumulative = 0;
 
@@ -447,6 +452,65 @@ export const MetricsDashboard: FC<MetricsDashboardProps> = ({
                 </>
               )}
             </div>
+
+            {findings.length > 0 && (
+              <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+                    <span>Architecture Audit</span>
+                  </div>
+                  <div className="flex items-center gap-1 font-mono text-[10px] font-bold">
+                    {criticalCount > 0 && (
+                      <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-red-300">
+                        {criticalCount} CRIT
+                      </span>
+                    )}
+                    {warningCount > 0 && (
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-300">
+                        {warningCount} WARN
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-2 text-[11px]">
+                  {findings.map((finding, idx) => (
+                    <div
+                      key={`${finding.rule_id}-${finding.target}-${idx}`}
+                      className={`rounded-lg border p-2 ${
+                        finding.severity === "critical"
+                          ? "border-red-500/40 bg-red-950/40"
+                          : finding.severity === "warning"
+                            ? "border-amber-500/35 bg-amber-950/30"
+                            : "border-sky-500/30 bg-sky-950/30"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-mono text-[10px]">
+                        <span
+                          className={`font-bold ${
+                            finding.severity === "critical"
+                              ? "text-red-300"
+                              : finding.severity === "warning"
+                                ? "text-amber-300"
+                                : "text-sky-300"
+                          }`}
+                        >
+                          {finding.rule_id} · {finding.severity.toUpperCase()}
+                        </span>
+                        <span className="text-slate-400">
+                          L{finding.line}:{finding.column}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-slate-200">{finding.message}</div>
+                      <div className="mt-1 text-[10px] text-emerald-300/90">
+                        Fix: {finding.remediation}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>

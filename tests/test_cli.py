@@ -485,3 +485,70 @@ def test_cli_strict_flag_fails_on_critical_linter_findings(
     payload = json.loads(out_json.out)
     assert len(payload["findings"]) >= 1
     assert payload["findings"][0]["rule_id"] == "ARCH-002"
+
+def test_cli_compare_pass_regression_strict_and_json(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str]
+) -> None:
+    base_src = """
+    node Web { provider: "aws" service: "ec2-t3.small" replicas: 1 }
+    node DB  { provider: "aws" service: "rds-postgres-db.t3.micro" replicas: 1 }
+    connection Web -> DB { network: "vpc-internal" }
+    flow Read {
+        contract SLA max 100ms
+        step Web -> DB
+    }
+    """
+    improved_src = """
+    node Web { provider: "aws" service: "ec2-t3.small" replicas: 2 }
+    node DB  { provider: "aws" service: "rds-postgres-db.t3.small" replicas: 2 }
+    connection Web -> DB { network: "vpc-internal" }
+    flow Read {
+        contract SLA max 100ms
+        step Web -> DB
+    }
+    """
+    regressed_src = base_src.replace("vpc-internal", "cross-region")
+
+    base_file = tmp_path / "base.slaf"
+    imp_file = tmp_path / "improved.slaf"
+    reg_file = tmp_path / "regressed.slaf"
+    bad_file = tmp_path / "broken.slaf"
+
+    base_file.write_text(base_src, encoding="utf-8")
+    imp_file.write_text(improved_src, encoding="utf-8")
+    reg_file.write_text(regressed_src, encoding="utf-8")
+    bad_file.write_text("node Broken { banana: 10ms }", encoding="utf-8")
+
+    # Improved HA candidate -> PASS (0) even with --strict
+    exit_imp = main(["compare", str(base_file), str(imp_file), "--strict"])
+    out_imp = capsys.readouterr()
+    assert exit_imp == ExitCode.PASS
+    assert "Architecture What-If Comparison" in out_imp.out
+    assert "-17ms" in out_imp.out
+
+    # Regressed candidate -> SLA_VIOLATION (1)
+    exit_reg = main(["compare", str(base_file), str(reg_file)])
+    out_reg = capsys.readouterr()
+    assert exit_reg == ExitCode.SLA_VIOLATION
+    assert "REGRESSION DETECTED" in out_reg.out
+
+    # Candidate with SPOF + --strict -> ERROR (2)
+    exit_strict = main(["compare", str(base_file), str(base_file), "--strict"])
+    capsys.readouterr()
+    assert exit_strict == ExitCode.ERROR
+
+    # JSON export
+    exit_json = main(["compare", str(base_file), str(imp_file), "--json"])
+    out_json = capsys.readouterr()
+    assert exit_json == ExitCode.PASS
+    data = json.loads(out_json.out)
+    assert data["is_regression"] is False
+    assert data["flows"][0]["delta_latency"] == -17
+    assert data["delta_critical_findings"] == -2
+
+    # Syntax error in candidate -> ERROR (2) on stderr
+    exit_bad = main(["compare", str(base_file), str(bad_file)])
+    out_bad = capsys.readouterr()
+    assert exit_bad == ExitCode.ERROR
+    assert "[CANDIDATE]" in out_bad.err

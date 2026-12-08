@@ -247,3 +247,4 @@ class CompareResponse(BaseModel):
     is_regression: bool
     flows: list[FlowComparisonSchema]
     node_diffs: list[NodeCostDiffSchema]
+

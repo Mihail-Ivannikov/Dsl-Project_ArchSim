@@ -8,11 +8,14 @@ import {
   PanelRight,
   Save,
   WifiOff,
+  Pin,
+  PinOff,
 } from "lucide-react";
 import {
   analyzeArchitecture,
   ApiDiagnosticsError,
   fetchCatalog,
+  compareArchitectures,
 } from "./api/client";
 import { ArchitectureCanvas } from "./components/ArchitectureCanvas";
 import { DslEditor } from "./components/DslEditor";
@@ -25,6 +28,7 @@ import type {
   LayoutDirection,
   Percentile,
   SavedProject,
+  CompareResponse,
 } from "./types/analysis";
 import { buildUniqueNodeName, extractDeclaredNodeNames, isSyntaxReadyForFastCompile } from "./utils/slafHints";
 import * as slafPatcher from "./utils/slafPatcher";
@@ -32,6 +36,10 @@ import * as slafPatcher from "./utils/slafPatcher";
 const FAST_DEBOUNCE_MS = 600;
 const GRACE_DEBOUNCE_MS = 2200;
 const STORAGE_KEY = "archsim_saved_projects_v2";
+const [pinnedBaseline, setPinnedBaseline] = useState<{ name: string; source: string } | null>(null);
+const [comparison, setComparison] = useState<CompareResponse | null>(null);
+const latestValidSourceRef = useRef<string>(source);
+
 
 function loadSavedProjects(): SavedProject[] {
   try {
@@ -130,6 +138,7 @@ export const App: FC = () => {
           controller.signal
         );
         setAnalysis(result);
+        latestValidSourceRef.current = source;
         setDiagnostics([]);
         setNetworkError(null);
 
@@ -166,7 +175,29 @@ export const App: FC = () => {
       controller.abort();
     };
   }, [source, selectedFlow, percentile, compileTick, autoCompile]);
+  useEffect(() => {
+    if (!pinnedBaseline || !analysis) {
+      setComparison(null);
+      return;
+    }
 
+    const controller = new AbortController();
+    compareArchitectures(
+      {
+        baseline_source: pinnedBaseline.source,
+        candidate_source: latestValidSourceRef.current,
+        flow: selectedFlow,
+        percentile,
+      },
+      controller.signal
+    )
+      .then((res) => setComparison(res))
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+      });
+
+    return () => controller.abort();
+  }, [pinnedBaseline, analysis, selectedFlow, percentile]);
   const toggleLeftPanel = useCallback((): void => {
     setLeftOpen((prev) => !prev);
     setLayoutEpoch((n) => n + 1);
@@ -424,6 +455,41 @@ export const App: FC = () => {
               <>
                 <Save className="h-3.5 w-3.5 text-emerald-400" />
                 <span>Save .slaf</span>
+                <button
+            type="button"
+            disabled={!pinnedBaseline && (!analysis || diagnostics.length > 0)}
+            onClick={() => {
+              if (pinnedBaseline) {
+                setPinnedBaseline(null);
+                setComparison(null);
+              } else {
+                setPinnedBaseline({ name: projectName, source });
+                setRightOpen(true);
+              }
+            }}
+            title={
+              pinnedBaseline
+                ? `Unpin baseline (${pinnedBaseline.name})`
+                : "Pin current valid architecture as what-if comparison baseline"
+            }
+            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition disabled:opacity-40 ${
+              pinnedBaseline
+                ? "border-indigo-500 bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30"
+                : "border-slate-700 bg-slate-800 text-slate-200 hover:border-indigo-500 hover:text-white"
+            }`}
+          >
+            {pinnedBaseline ? (
+              <>
+                <PinOff className="h-3.5 w-3.5 text-indigo-400" />
+                <span>Unpin</span>
+              </>
+            ) : (
+              <>
+                <Pin className="h-3.5 w-3.5 text-indigo-400" />
+                <span>Pin Baseline</span>
+              </>
+            )}
+          </button>
               </>
             )}
           </button>
@@ -535,6 +601,12 @@ export const App: FC = () => {
             onSelectFlow={setSelectedFlow}
             onSelectPercentile={setPercentile}
             onCollapse={toggleRightPanel}
+            pinnedBaselineName={pinnedBaseline?.name ?? null}
+            comparison={comparison}
+            onUnpinBaseline={() => {
+              setPinnedBaseline(null);
+              setComparison(null);
+            }}
           />
         )}
       </main>

@@ -190,3 +190,72 @@ export interface SavedProject {
   source: string;
   updatedAt: string;
 }
+
+export type DiffStatus = "added" | "removed" | "modified" | "unchanged";
+
+export interface CompareRequest {
+  baseline_source: string;
+  candidate_source: string;
+  flow?: string | null;
+  percentile: Percentile;
+}
+
+export interface NodeCostDiff {
+  node_name: string;
+  status: DiffStatus;
+  provider: string;
+  service: string;
+  baseline_cost: number;
+  candidate_cost: number;
+  delta_cost: number;
+  baseline_replicas: number;
+  candidate_replicas: number;
+  delta_replicas: number;
+  is_override: boolean;
+}
+
+export interface FlowComparisonItem {
+  flow_name: string;
+  status: DiffStatus;
+  baseline_latency: number | null;
+  candidate_latency: number | null;
+  delta_latency: number | null;
+  baseline_latency_p50: number | null;
+  candidate_latency_p50: number | null;
+  delta_latency_p50: number | null;
+  baseline_latency_p95: number | null;
+  candidate_latency_p95: number | null;
+  delta_latency_p95: number | null;
+  baseline_cold_miss_p95: number | null;
+  candidate_cold_miss_p95: number | null;
+  delta_cold_miss_p95: number | null;
+  baseline_availability_pct: number | null;
+  candidate_availability_pct: number | null;
+  delta_availability_pct: number | null;
+  baseline_downtime_minutes: number | null;
+  candidate_downtime_minutes: number | null;
+  delta_downtime_minutes: number | null;
+  baseline_bottleneck: TraceItem | null;
+  candidate_bottleneck: TraceItem | null;
+  bottleneck_shifted: boolean;
+  baseline_compliant: boolean | null;
+  candidate_compliant: boolean | null;
+  compliance_improved: boolean;
+  compliance_regressed: boolean;
+}
+
+export interface CompareResponse {
+  percentile: Percentile;
+  baseline_total_cost: number;
+  candidate_total_cost: number;
+  delta_total_cost: number;
+  baseline_critical_findings: number;
+  candidate_critical_findings: number;
+  delta_critical_findings: number;
+  baseline_warning_findings: number;
+  candidate_warning_findings: number;
+  delta_warning_findings: number;
+  is_regression: boolean;
+  flows: FlowComparisonItem[];
+  node_diffs: NodeCostDiff[];
+}

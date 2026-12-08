@@ -371,3 +371,35 @@ def test_analyze_v3_parallel_cached_async_availability_and_traffic(client: TestC
     assert flow["is_availability_met"] is True
     assert flow["async_lag_ms"] == 19
     assert flow["cold_miss_latency_p95"] > flow["total_latency"]
+
+def test_compare_endpoint_returns_200_and_422_on_error(client: TestClient) -> None:
+    candidate_source = ECOMMERCE_CLOUD_SOURCE.replace(
+        'service:  "rds-postgres-db.t3.micro"',
+        'service:  "rds-postgres-db.t3.small"'
+    )
+
+    res = client.post(
+        "/api/compare",
+        json={
+            "baseline_source": ECOMMERCE_CLOUD_SOURCE,
+            "candidate_source": candidate_source,
+            "percentile": "p95",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["percentile"] == "p95"
+    assert data["delta_total_cost"] == 13.14
+    assert data["flows"][0]["delta_latency"] == -17
+    assert data["flows"][0]["bottleneck_shifted"] is True
+    assert data["flows"][0]["candidate_bottleneck"]["name"] == "APIGateway"
+
+    err_res = client.post(
+        "/api/compare",
+        json={
+            "baseline_source": ECOMMERCE_CLOUD_SOURCE,
+            "candidate_source": "node Bad { unknown: 1 }",
+        },
+    )
+    assert err_res.status_code == 422
+    assert "Candidate error" in err_res.json()["detail"]

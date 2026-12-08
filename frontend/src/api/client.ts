@@ -5,6 +5,8 @@ import type {
   DiagnosticItem,
   ErrorResponse,
   HealthResponse,
+  CompareRequest,
+  CompareResponse,
 } from "../types/analysis";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
@@ -63,4 +65,32 @@ export async function fetchHealth(signal?: AbortSignal): Promise<HealthResponse>
     throw new Error(`Health check failed (HTTP ${response.status}).`);
   }
   return (await response.json()) as HealthResponse;
+}
+
+export async function compareArchitectures(
+  request: CompareRequest,
+  signal?: AbortSignal
+): Promise<CompareResponse> {
+  const response = await fetch(`${API_BASE}/api/compare`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+    signal,
+  });
+
+  if (response.status === 422) {
+    const body = (await response.json()) as Partial<ErrorResponse>;
+    const diagnostics = Array.isArray(body.diagnostics) ? body.diagnostics : [];
+    throw new ApiDiagnosticsError(
+      body.detail ?? "Comparison compilation failed.",
+      diagnostics,
+      422
+    );
+  }
+
+  if (!response.ok) {
+    throw new Error(`Comparison request failed with HTTP ${response.status}.`);
+  }
+
+  return (await response.json()) as CompareResponse;
 }

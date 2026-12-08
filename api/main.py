@@ -474,6 +474,37 @@ def create_app(catalog: CloudCatalog | None = None) -> FastAPI:
         response_model=AnalyzeResponse,
         responses={422: {"model": ErrorResponse}},
     )
+    def analyze(request: AnalyzeRequest) -> AnalyzeResponse | JSONResponse:
+        """
+        Compile, validate, and simulate an SLA-Flow DSL source script.
+
+        Args:
+            request (AnalyzeRequest): DSL source text, optional flow filter, and target percentile.
+
+        Returns:
+            AnalyzeResponse | JSONResponse: Full simulation and graph payload (200) or structured diagnostics (422).
+        """
+        pipeline = SLAFlowPipeline(catalog=active_catalog)
+        graph_serializer = GraphSerializer(catalog=active_catalog)
+        percentile = Percentile(request.percentile)
+
+        try:
+            bundle = pipeline.analyze_source(
+                request.source,
+                flow_name=request.flow,
+                percentile=percentile,
+            )
+        except SLAFlowException as err:
+            error_payload = _exception_to_error_response(err)
+            return JSONResponse(status_code=422, content=error_payload.model_dump())
+
+        active_result = bundle.results[0] if bundle.results else None
+        graph_payload = graph_serializer.serialize(
+            ast=bundle.ast,
+            cost_result=bundle.cost_result,
+            active_result=active_result,
+        )
+        return _map_bundle_to_response(bundle, graph_payload)
 
     @app.post(
         "/api/compare",
@@ -523,39 +554,6 @@ def create_app(catalog: CloudCatalog | None = None) -> FastAPI:
 
         report = ArchitectureComparator().compare(baseline_bundle, candidate_bundle)
         return _map_comparison_report(report)
-
-    def analyze(request: AnalyzeRequest) -> AnalyzeResponse | JSONResponse:
-        """
-        Compile, validate, and simulate an SLA-Flow DSL source script.
-
-        Args:
-            request (AnalyzeRequest): DSL source text, optional flow filter, and target percentile.
-
-        Returns:
-            AnalyzeResponse | JSONResponse: Full simulation and graph payload (200) or structured diagnostics (422).
-        """
-        pipeline = SLAFlowPipeline(catalog=active_catalog)
-        graph_serializer = GraphSerializer(catalog=active_catalog)
-        percentile = Percentile(request.percentile)
-
-        try:
-            bundle = pipeline.analyze_source(
-                request.source,
-                flow_name=request.flow,
-                percentile=percentile,
-            )
-        except SLAFlowException as err:
-            error_payload = _exception_to_error_response(err)
-            return JSONResponse(status_code=422, content=error_payload.model_dump())
-
-        active_result = bundle.results[0] if bundle.results else None
-        graph_payload = graph_serializer.serialize(
-            ast=bundle.ast,
-            cost_result=bundle.cost_result,
-            active_result=active_result,
-        )
-        return _map_bundle_to_response(bundle, graph_payload)
-
     return app
 
 

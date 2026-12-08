@@ -1,4 +1,4 @@
-import type { FC, ReactElement } from "react";
+import type { FC, ReactElement, useEffect, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -10,13 +10,17 @@ import {
   ShieldCheck,
   XCircle,
 } from "lucide-react";
-import type { AnalyzeResponse, FlowResult, Percentile } from "../types/analysis";
+import ComparePanel from ./ComparePanel
+import type { AnalyzeResponse, FlowResult, Percentile, CompareResponse } from "../types/analysis";
 
 interface MetricsDashboardProps {
   analysis: AnalyzeResponse | null;
   availableFlows: string[];
   selectedFlow: string | null;
   percentile: Percentile;
+  pinnedBaselineName?: string | null;
+  comparison?: CompareResponse | null;
+  onUnpinBaseline?: () => void;
   onSelectFlow: (flowName: string | null) => void;
   onSelectPercentile: (percentile: Percentile) => void;
   onCollapse: () => void;
@@ -111,6 +115,14 @@ export const MetricsDashboard: FC<MetricsDashboardProps> = ({
       : activeFlow.cold_miss_latency_p95
     : 0;
 
+  const [activeTab, setActiveTab] = useState<"metrics" | "compare">("metrics");
+
+  useEffect(() => {
+    if (!pinnedBaselineName) {
+      setActiveTab("metrics");
+    }
+  }, [pinnedBaselineName]);
+
   const findings = analysis?.findings ?? [];
   const criticalCount = findings.filter((f) => f.severity === "critical").length;
   const warningCount = findings.filter((f) => f.severity === "warning").length;
@@ -156,7 +168,47 @@ export const MetricsDashboard: FC<MetricsDashboardProps> = ({
       </div>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-        {!analysis ? (
+        
+        {pinnedBaselineName && (
+          <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-slate-900 p-1 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => setActiveTab("metrics")}
+              className={`rounded-md py-1 transition ${
+                activeTab === "metrics"
+                  ? "bg-sky-500 text-slate-950"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              Metrics
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("compare")}
+              className={`rounded-md py-1 transition ${
+                activeTab === "compare"
+                  ? "bg-indigo-500 text-white"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              Compare{" "}
+              {comparison ? (
+                <span className="ml-1 font-mono text-[10px]">
+                  ({comparison.delta_total_cost >= 0 ? "+" : "-"}$
+                  {Math.abs(comparison.delta_total_cost).toFixed(2)})
+                </span>
+              ) : null}
+            </button>
+          </div>
+        )}
+
+        {activeTab === "compare" && pinnedBaselineName && onUnpinBaseline ? (
+          <ComparePanel
+            baselineName={pinnedBaselineName}
+            comparison={comparison ?? null}
+            onUnpin={onUnpinBaseline}
+          />
+        ) : !analysis ? (
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-center text-xs text-slate-400">
             Waiting for valid architecture analysis...
           </div>

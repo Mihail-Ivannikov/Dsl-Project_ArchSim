@@ -20,7 +20,10 @@ from api.schemas import (
     CompareResponse,
     FlowComparisonSchema,
     NodeCostDiffSchema,
+    ExportRequest,
+    ExportResponse,
 )
+from sla_flow.exporters import ArchitectureExporter, ExportFormat
 from sla_flow.linter import LintFinding
 from sla_flow.catalog import CloudCatalog
 from sla_flow.cost_engine import CostBreakdownItem, CostResult
@@ -554,6 +557,45 @@ def create_app(catalog: CloudCatalog | None = None) -> FastAPI:
 
         report = ArchitectureComparator().compare(baseline_bundle, candidate_bundle)
         return _map_comparison_report(report)
+
+    @app.post(
+        "/api/export",
+        response_model=ExportResponse,
+        responses={422: {"model": ErrorResponse}},
+    )
+    def export_artifact(request: ExportRequest) -> ExportResponse | JSONResponse:
+        """
+        Compile an SLA-Flow DSL source and export a DevOps artifact (ADR, Compose, Prometheus, Terraform, K8s).
+
+        Args:
+            request (ExportRequest): DSL source, target format, optional flow filter, and percentile.
+
+        Returns:
+            ExportResponse | JSONResponse: Generated artifact payload (200) or structured diagnostics (422).
+        """
+        pipeline = SLAFlowPipeline(catalog=active_catalog)
+        exporter = ArchitectureExporter(catalog=active_catalog)
+        percentile = Percentile(request.percentile)
+        export_format = ExportFormat(request.format)
+
+        try:
+            bundle = pipeline.analyze_source(
+                request.source,
+                flow_name=request.flow,
+                percentile=percentile,
+            )
+        except SLAFlowException as err:
+            error_payload = _exception_to_error_response(err)
+            return JSONResponse(status_code=422, content=error_payload.model_dump())
+
+        artifact = exporter.export(bundle, export_format)
+        return ExportResponse(
+            format=request.format,
+            filename=artifact.filename,
+            content_type=artifact.content_type,
+            content=artifact.content,
+        )
+    
     return app
 
 

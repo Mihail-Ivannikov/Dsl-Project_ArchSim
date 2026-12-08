@@ -1,0 +1,49 @@
+name: ArchSim Architecture PR Gate
+
+on:
+  pull_request:
+    paths:
+      - "**/*.slaf"
+      - "sla_flow/**"
+      - "api/**"
+  workflow_dispatch:
+
+jobs:
+  architecture-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run core SLA-Flow unit & API tests
+        run: |
+          pip install pytest -r requirements-api.txt
+          pytest
+
+      - name: Validate legacy example (strict mode)
+        run: python3 -m sla_flow analyze examples/checkout.slaf --strict
+
+      - name: Analyze cloud example & publish ADR summary
+        run: |
+          python3 -m sla_flow analyze examples/ecommerce-cloud.slaf
+          python3 -m sla_flow export examples/ecommerce-cloud.slaf --format adr -o archsim-adr.md
+          cat archsim-adr.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare modified .slaf files against PR base
+        if: github.event_name == 'pull_request'
+        run: |
+          CHANGED=$(git diff --name-only --diff-filter=M "origin/${{ github.base_ref }}...HEAD" -- "*.slaf" || true)
+          for file in $CHANGED; do
+            echo "### What-If Diff: $file" >> "$GITHUB_STEP_SUMMARY"
+            git show "origin/${{ github.base_ref }}:$file" > /tmp/baseline.slaf
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            python3 -m sla_flow compare /tmp/baseline.slaf "$file" >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          done

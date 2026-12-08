@@ -24,6 +24,7 @@ from sla_flow.exceptions import (
     SLASemanticError,
     SLASyntaxError
 )
+from sla_flow.exporters import ArchitectureExporter, ExportFormat
 from sla_flow.graph import GraphSerializer
 from sla_flow.pipeline import AnalysisBundle, SLAFlowPipeline
 
@@ -844,7 +845,43 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Exit with code 2 if the candidate has any CRITICAL linter findings."
     )
-
+    export_parser = subparsers.add_parser(
+        "export",
+        help="Export a validated .slaf architecture into DevOps artifacts."
+    )
+    export_parser.add_argument(
+        "file",
+        type=Path,
+        help="Path to the .slaf architecture file."
+    )
+    export_parser.add_argument(
+        "--format",
+        dest="export_format",
+        required=True,
+        choices=[fmt.value for fmt in ExportFormat],
+        help="Target artifact format: adr, compose, prometheus, terraform, or k8s."
+    )
+    export_parser.add_argument(
+        "-f",
+        "--flow",
+        type=str,
+        default=None,
+        help="Optional name of a specific flow to evaluate before exporting."
+    )
+    export_parser.add_argument(
+        "-p",
+        "--percentile",
+        choices=[Percentile.P50.value, Percentile.P95.value],
+        default=Percentile.P95.value,
+        help="Latency percentile for analysis metrics embedded in exports (default: p95)."
+    )
+    export_parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional output file path; prints artifact to stdout if omitted."
+    )
     return parser
 
 def handle_compare(
@@ -910,6 +947,53 @@ def handle_compare(
         return int(ExitCode.ERROR)
     if not candidate_bundle.is_compliant or report.is_regression:
         return int(ExitCode.SLA_VIOLATION)
+    return int(ExitCode.PASS)
+
+def handle_export(
+    args: argparse.Namespace,
+    pipeline: SLAFlowPipeline,
+    formatter: ReportFormatter,
+    graph_serializer: GraphSerializer
+) -> int:
+    """
+    Execute the 'export' subcommand, writing the generated DevOps artifact to stdout or a file.
+
+    Args:
+        args (argparse.Namespace): Parsed CLI arguments containing 'file', 'export_format', and optional 'output'.
+        pipeline (SLAFlowPipeline): Orchestrator instance for running analysis.
+        formatter (ReportFormatter): Formatter instance for error diagnostics.
+        graph_serializer (GraphSerializer): Unused graph serializer matching command handler signature.
+
+    Returns:
+        int: Process exit code (0 = exported cleanly, 2 = compilation or file I/O error).
+    """
+    _ = graph_serializer
+    percentile = Percentile(getattr(args, "percentile", Percentile.P95.value))
+    export_format = ExportFormat(args.export_format)
+
+    try:
+        bundle = pipeline.analyze_file(args.file, flow_name=args.flow, percentile=percentile)
+    except SLAFlowException as err:
+        print(formatter.format_error(err), file=sys.stderr)
+        return int(ExitCode.ERROR)
+    except (OSError, UnicodeDecodeError) as err:
+        print(formatter.format_file_error(args.file, err), file=sys.stderr)
+        return int(ExitCode.ERROR)
+
+    artifact = ArchitectureExporter(catalog=pipeline.catalog).export(bundle, export_format)
+    output_path: Path | None = getattr(args, "output", None)
+
+    if output_path is not None:
+        try:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(artifact.content, encoding="utf-8")
+        except OSError as err:
+            print(formatter.format_file_error(output_path, err), file=sys.stderr)
+            return int(ExitCode.ERROR)
+        print(f"Exported {export_format.value} artifact to '{output_path}'.", file=sys.stdout)
+    else:
+        print(artifact.content, file=sys.stdout, end="")
+
     return int(ExitCode.PASS)
 
 def handle_analyze(
@@ -993,6 +1077,7 @@ def main(argv: list[str] | None = None) -> int:
     command_handlers = {
         "analyze": handle_analyze,
         "compare": handle_compare,
+        "export": handle_export,
     }
 
     handler = command_handlers.get(args.command)

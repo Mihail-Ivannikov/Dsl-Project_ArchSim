@@ -248,3 +248,18 @@ class CompareResponse(BaseModel):
     flows: list[FlowComparisonSchema]
     node_diffs: list[NodeCostDiffSchema]
 
+ExportFormatLiteral = Literal["adr", "compose", "prometheus", "terraform", "k8s"]
+
+
+class ExportRequest(BaseModel):
+    source: str
+    format: ExportFormatLiteral
+    flow: str | None = None
+    percentile: Literal["p50", "p95"] = "p95"
+
+
+class ExportResponse(BaseModel):
+    format: ExportFormatLiteral
+    filename: str
+    content_type: str
+    content: str

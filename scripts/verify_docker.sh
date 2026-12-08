@@ -4,10 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "[1/5] Building and starting ArchSim containers..."
+echo "[1/7] Building and starting ArchSim containers..."
 docker compose up --build -d
 
-echo "[2/5] Waiting for http://127.0.0.1:3000/api/health via Nginx reverse proxy..."
+echo "[2/7] Waiting for http://127.0.0.1:3000/api/health via Nginx reverse proxy..."
 for i in $(seq 1 30); do
     if curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
         break
@@ -20,26 +20,66 @@ for i in $(seq 1 30); do
     sleep 2
 done
 
-echo "[3/5] Verifying static frontend HTML on http://127.0.0.1:3000/..."
+echo "[3/7] Verifying static frontend HTML on http://127.0.0.1:3000/..."
 curl -fsS http://127.0.0.1:3000/ | grep -q "ArchSim"
 
-echo "[4/5] Verifying GET /api/catalog via Nginx proxy..."
+echo "[4/7] Verifying GET /api/catalog (AWS + Azure + GCP + v3 metadata)..."
 curl -fsS http://127.0.0.1:3000/api/catalog | python3 -c '
 import json, sys
 data = json.load(sys.stdin)
-assert "aws" in data["providers"]
-assert "azure" in data["providers"]
-assert "vpc-internal" in data["networks"]
-print("Catalog verified:", len(data["providers"]["aws"]), "AWS services,", len(data["providers"]["azure"]), "Azure services.")
+assert len(data["providers"]["aws"]) == 12
+assert len(data["providers"]["azure"]) == 10
+assert len(data["providers"]["gcp"]) == 7
+assert len(data["networks"]) == 6
+assert data["providers"]["aws"]["alb"]["availability_pct"] == 99.99
+assert data["networks"]["cdn-edge"]["egress_cost_per_gb"] == 0.085
+print("Catalog verified: 29 services (12 AWS, 10 Azure, 7 GCP), 6 networks.")
 '
 
-echo "[5/5] Verifying POST /api/analyze on examples/ecommerce-cloud.slaf..."
+echo "[5/7] Verifying POST /api/analyze on v2 and v3 examples..."
 python3 -c '
 import json, pathlib, urllib.request
-source = pathlib.Path("examples/ecommerce-cloud.slaf").read_text(encoding="utf-8")
-payload = json.dumps({"source": source, "percentile": "p95"}).encode("utf-8")
+
+def post_json(url: str, body: dict) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        assert resp.status == 200
+        return json.loads(resp.read().decode("utf-8"))
+
+v2_src = pathlib.Path("examples/ecommerce-cloud.slaf").read_text(encoding="utf-8")
+v2_data = post_json("http://127.0.0.1:3000/api/analyze", {"source": v2_src, "percentile": "p95"})
+assert v2_data["is_compliant"] is True
+assert v2_data["cost"]["total_monthly_cost"] == 51.08
+assert v2_data["flows"][0]["total_latency"] == 128
+assert v2_data["flows"][0]["bottleneck"]["name"] == "MainDB"
+
+v3_src = pathlib.Path("examples/multicloud-v3.slaf").read_text(encoding="utf-8")
+v3_data = post_json("http://127.0.0.1:3000/api/analyze", {"source": v3_src, "percentile": "p95"})
+assert v3_data["is_compliant"] is True
+assert v3_data["findings"] == []
+assert v3_data["cost"]["total_monthly_cost"] == 107.28
+assert v3_data["flows"][0]["total_latency"] == 94
+print("Analyze verified: ecommerce-cloud (128ms, $51.08/mo) + multicloud-v3 (94ms, $107.28/mo, 0 findings).")
+'
+
+echo "[6/7] Verifying POST /api/compare via Nginx proxy..."
+python3 -c '
+import json, pathlib, urllib.request
+
+base = pathlib.Path("examples/ecommerce-cloud.slaf").read_text(encoding="utf-8")
+cand = base.replace("rds-postgres-db.t3.micro", "rds-postgres-db.t3.small")
+payload = json.dumps({
+    "baseline_source": base,
+    "candidate_source": cand,
+    "percentile": "p95",
+}).encode("utf-8")
 req = urllib.request.Request(
-    "http://127.0.0.1:3000/api/analyze",
+    "http://127.0.0.1:3000/api/compare",
     data=payload,
     headers={"Content-Type": "application/json"},
     method="POST",
@@ -47,12 +87,36 @@ req = urllib.request.Request(
 with urllib.request.urlopen(req, timeout=10) as resp:
     assert resp.status == 200
     data = json.loads(resp.read().decode("utf-8"))
-    assert data["is_compliant"] is True
-    assert data["cost"]["total_monthly_cost"] == 51.08
-    assert data["flows"][0]["total_latency"] == 128
-    assert data["flows"][0]["bottleneck"]["name"] == "MainDB"
-    assert len(data["graph"]["nodes"]) == 5
-    print("Analysis verified: 128ms p95, $51.08/mo, bottleneck=MainDB.")
+    assert data["delta_total_cost"] == 13.14
+    assert data["flows"][0]["delta_latency"] == -17
+    print("Compare verified: delta_latency=-17ms, delta_total_cost=+$13.14/mo.")
 '
 
-echo "ALL DOCKER E2E CHECKS PASSED."
+echo "[7/7] Verifying POST /api/export across all 5 formats via Nginx proxy..."
+python3 -c '
+import json, pathlib, urllib.request
+
+src = pathlib.Path("examples/multicloud-v3.slaf").read_text(encoding="utf-8")
+checks = [
+    ("adr", "flowchart LR"),
+    ("compose", "order-api:"),
+    ("prometheus", "> 0.096"),
+    ("terraform", "STARTER SKELETON / SCAFFOLDING ONLY"),
+    ("k8s", "kind: Deployment"),
+]
+for fmt, expected in checks:
+    payload = json.dumps({"source": src, "format": fmt, "percentile": "p95"}).encode("utf-8")
+    req = urllib.request.Request(
+        "http://127.0.0.1:3000/api/export",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        assert resp.status == 200
+        data = json.loads(resp.read().decode("utf-8"))
+        assert expected in data["content"]
+print("Export verified: all 5 formats (adr, compose, prometheus, terraform, k8s) passed.")
+'
+
+echo "ALL 7 DOCKER E2E CHECKS PASSED."

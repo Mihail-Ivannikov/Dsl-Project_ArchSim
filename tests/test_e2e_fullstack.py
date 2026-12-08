@@ -75,9 +75,12 @@ def test_e2e_live_server_health_and_catalog(live_api_server: str) -> None:
     catalog_res = httpx.get(f"{live_api_server}/api/catalog", timeout=5.0)
     assert catalog_res.status_code == 200
     catalog = catalog_res.json()
-    assert "aws" in catalog["providers"]
-    assert "azure" in catalog["providers"]
-    assert "vpc-internal" in catalog["networks"]
+    assert len(catalog["providers"]["aws"]) == 12
+    assert len(catalog["providers"]["azure"]) == 10
+    assert len(catalog["providers"]["gcp"]) == 7
+    assert len(catalog["networks"]) == 6
+    assert catalog["providers"]["aws"]["alb"]["availability_pct"] == 99.99
+    assert catalog["networks"]["cdn-edge"]["egress_cost_per_gb"] == 0.085
 
 
 def test_e2e_live_server_analyze_ecommerce_cloud_p95_and_p50(live_api_server: str) -> None:
@@ -140,6 +143,114 @@ def test_e2e_live_server_invalid_dsl_returns_422_diagnostics(live_api_server: st
     assert payload["diagnostics"][0]["column"] == 1
 
 
+def test_e2e_live_server_v3_analyze_multicloud_full_stack(live_api_server: str) -> None:
+    source = (PROJECT_ROOT / "examples" / "multicloud-v3.slaf").read_text(encoding="utf-8")
+
+    res_p95 = httpx.post(
+        f"{live_api_server}/api/analyze",
+        json={"source": source, "percentile": "p95"},
+        timeout=5.0,
+    )
+    assert res_p95.status_code == 200
+    data = res_p95.json()
+
+    assert data["is_compliant"] is True
+    assert data["findings"] == []
+    assert data["cost"]["total_monthly_cost"] == 107.28
+    assert data["cost"]["total_request_cost"] == 16.0
+    assert data["cost"]["total_egress_cost"] == 14.52
+
+    flow = data["flows"][0]
+    assert flow["flow_name"] == "OrderCheckout"
+    assert flow["total_latency"] == 94
+    assert flow["total_latency_p50"] == 57
+    assert flow["cold_miss_latency_p95"] == 137
+    assert flow["async_lag_ms"] == 124
+    assert flow["is_sla_met"] is True
+    assert flow["is_budget_met"] is True
+    assert flow["is_availability_met"] is True
+
+    nodes_by_id = {n["id"]: n["data"] for n in data["graph"]["nodes"]}
+    edges_by_id = {e["id"]: e["data"] for e in data["graph"]["edges"]}
+    assert nodes_by_id["OrderAPI"]["replicas"] == 2
+    assert nodes_by_id["OrderAPI"]["port"] == 8080
+    assert edges_by_id["EventQueue->AsyncWorker"]["is_async"] is True
+    assert edges_by_id["OrderAPI->RedisCache"]["is_cached"] is True
+
+    res_p50 = httpx.post(
+        f"{live_api_server}/api/analyze",
+        json={"source": source, "percentile": "p50"},
+        timeout=5.0,
+    )
+    assert res_p50.status_code == 200
+    assert res_p50.json()["flows"][0]["total_latency"] == 57
+
+
+def test_e2e_live_server_compare_endpoint(live_api_server: str) -> None:
+    baseline = (PROJECT_ROOT / "examples" / "ecommerce-cloud.slaf").read_text(encoding="utf-8")
+    candidate = (
+        baseline
+        .replace('service:  "ec2-t3.small"', 'service:  "ec2-t3.small"\n    replicas: 2')
+        .replace(
+            'service:  "elasticache-redis-cache.t3.micro"',
+            'service:  "elasticache-redis-cache.t3.micro"\n    replicas: 2'
+        )
+        .replace(
+            'service:  "rds-postgres-db.t3.micro"',
+            'service:  "rds-postgres-db.t3.small"\n    replicas: 2'
+        )
+        .replace("max 80$/month", "max 150$/month")
+    )
+
+    res = httpx.post(
+        f"{live_api_server}/api/compare",
+        json={
+            "baseline_source": baseline,
+            "candidate_source": candidate,
+            "percentile": "p95",
+        },
+        timeout=5.0,
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["is_regression"] is False
+    assert data["delta_critical_findings"] == -3
+    assert data["flows"][0]["delta_latency"] == -17
+    assert data["flows"][0]["bottleneck_shifted"] is True
+
+    bad_res = httpx.post(
+        f"{live_api_server}/api/compare",
+        json={"baseline_source": baseline, "candidate_source": "node Bad { nope: 1 }"},
+        timeout=5.0,
+    )
+    assert bad_res.status_code == 422
+    assert "Candidate error" in bad_res.json()["detail"]
+
+
+def test_e2e_live_server_export_all_five_formats(live_api_server: str) -> None:
+    source = (PROJECT_ROOT / "examples" / "multicloud-v3.slaf").read_text(encoding="utf-8")
+    expectations = [
+        ("adr", "architecture-decision-record.md", "text/markdown", "-.->|"),
+        ("compose", "docker-compose.generated.yml", "application/x-yaml", "order-api:"),
+        ("prometheus", "prometheus-rules.yml", "application/x-yaml", "> 0.096"),
+        ("terraform", "main.tf", "text/plain", 'provider "google"'),
+        ("k8s", "k8s-manifests.yml", "application/x-yaml", "STARTER SKELETON / SCAFFOLDING ONLY"),
+    ]
+
+    for fmt, expected_filename, expected_ct, snippet in expectations:
+        res = httpx.post(
+            f"{live_api_server}/api/export",
+            json={"source": source, "format": fmt, "percentile": "p95"},
+            timeout=5.0,
+        )
+        assert res.status_code == 200
+        payload = res.json()
+        assert payload["format"] == fmt
+        assert payload["filename"] == expected_filename
+        assert payload["content_type"] == expected_ct
+        assert snippet in payload["content"]
+
+
 def test_container_artifacts_and_compose_invariants() -> None:
     root_ignore = (PROJECT_ROOT / ".dockerignore").read_text(encoding="utf-8")
     frontend_ignore = (PROJECT_ROOT / "frontend" / ".dockerignore").read_text(encoding="utf-8")
@@ -147,6 +258,8 @@ def test_container_artifacts_and_compose_invariants() -> None:
     web_dockerfile = (PROJECT_ROOT / "frontend" / "Dockerfile.web").read_text(encoding="utf-8")
     nginx_conf = (PROJECT_ROOT / "frontend" / "nginx.conf").read_text(encoding="utf-8")
     compose_yml = (PROJECT_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    verify_script = (PROJECT_ROOT / "scripts" / "verify_docker.sh").read_text(encoding="utf-8")
+    pr_workflow = (PROJECT_ROOT / ".github" / "workflows" / "archsim-check.yml").read_text(encoding="utf-8")
 
     assert ".venv" in root_ignore
     assert "node_modules" in frontend_ignore
@@ -169,3 +282,8 @@ def test_container_artifacts_and_compose_invariants() -> None:
     assert "condition: service_healthy" in compose_yml
     assert "127.0.0.1:8000/api/health" in compose_yml
     assert "127.0.0.1:3000/" in compose_yml
+
+    assert "/api/compare" in verify_script
+    assert "/api/export" in verify_script
+    assert "sla_flow analyze" in pr_workflow
+    assert (PROJECT_ROOT / "examples" / "multicloud-v3.slaf").exists()

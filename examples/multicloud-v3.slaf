@@ -1,0 +1,76 @@
+// ArchSim (SLA-Flow v3) Canonical Multi-Cloud High-Availability Reference
+// Exercises AWS + Azure + GCP, replicas, ports, traffic, payload egress,
+// parallel fan-out, cached step, async step, and triple contracts (0 CRITICAL findings).
+
+node APIGateway {
+    provider: "aws"
+    service:  "api-gateway-http"
+    port:     443
+}
+
+node OrderAPI {
+    provider: "aws"
+    service:  "ec2-t3.small"
+    runtime:  "docker-fastapi"
+    port:     8080
+    replicas: 2
+}
+
+node RedisCache {
+    provider: "aws"
+    service:  "elasticache-redis-cache.t3.micro"
+    port:     6379
+    replicas: 2
+    cache_hit: 0.85
+}
+
+node AzureSQL {
+    provider: "azure"
+    service:  "azure-sql-basic"
+    port:     1433
+    storage:  40GB
+    replicas: 2
+}
+
+node EventQueue {
+    provider: "aws"
+    service:  "sqs-standard"
+}
+
+node AsyncWorker {
+    provider: "aws"
+    service:  "lambda-standard"
+}
+
+node ArchiveBucket {
+    provider: "gcp"
+    service:  "cloud-storage"
+    storage:  100GB
+}
+
+// Network Topology (Sensitive ports strictly over private/backbone links)
+connection APIGateway -> OrderAPI     { network: "public-to-vpc" }
+connection OrderAPI -> RedisCache     { network: "vpc-internal" }
+connection OrderAPI -> AzureSQL       { network: "aws-backbone" }
+connection OrderAPI -> EventQueue     { network: "queue-async-handoff" }
+connection EventQueue -> AsyncWorker  { network: "queue-async-handoff" }
+connection OrderAPI -> ArchiveBucket  { network: "aws-backbone" }
+
+// Execution Flow with Triple Contracts + Traffic + Parallel + Cache + Async
+flow OrderCheckout {
+    contract SLA max 120ms
+    contract Budget max 150$/month
+    contract Availability min 99.8%
+    traffic: 10M/month
+
+    step APIGateway -> OrderAPI { timeout: 100ms payload: 16KB }
+    parallel {
+        branch {
+            cached step OrderAPI -> RedisCache -> AzureSQL { cache_hit: 0.85 payload: 8KB }
+        }
+        branch {
+            step OrderAPI -> EventQueue { payload: 4KB }
+            async step EventQueue -> AsyncWorker
+        }
+    }
+}

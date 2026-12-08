@@ -552,3 +552,59 @@ def test_cli_compare_pass_regression_strict_and_json(
     out_bad = capsys.readouterr()
     assert exit_bad == ExitCode.ERROR
     assert "[CANDIDATE]" in out_bad.err
+
+@pytest.mark.parametrize(
+    "fmt, expected_snippet",
+    [
+        ("adr", "```mermaid"),
+        ("compose", "services:"),
+        ("prometheus", "ArchSimCheckoutProcessLatencyWarning"),
+        ("terraform", "STARTER SKELETON / SCAFFOLDING ONLY"),
+        ("k8s", "kind: Deployment"),
+    ]
+)
+def test_cli_export_stdout_all_formats(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    fmt: str,
+    expected_snippet: str
+) -> None:
+    slaf_file = tmp_path / "ecommerce.slaf"
+    slaf_file.write_text(ECOMMERCE_CLOUD_SOURCE, encoding="utf-8")
+
+    exit_code = main(["export", str(slaf_file), "--format", fmt])
+    captured = capsys.readouterr()
+
+    assert exit_code == ExitCode.PASS
+    assert captured.err == ""
+    assert expected_snippet in captured.out
+
+
+def test_cli_export_to_file_and_error_guards(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str]
+) -> None:
+    slaf_file = tmp_path / "ecommerce.slaf"
+    slaf_file.write_text(ECOMMERCE_CLOUD_SOURCE, encoding="utf-8")
+    out_file = tmp_path / "artifacts" / "adr.md"
+
+    exit_ok = main(["export", str(slaf_file), "--format", "adr", "-o", str(out_file)])
+    captured_ok = capsys.readouterr()
+    assert exit_ok == ExitCode.PASS
+    assert captured_ok.err == ""
+    assert out_file.exists()
+    assert "# Architecture Decision Record" in out_file.read_text(encoding="utf-8")
+
+    # Passing an existing directory as -o triggers OSError -> exit 2 with [FILE ERROR]
+    exit_io_err = main(["export", str(slaf_file), "--format", "adr", "-o", str(tmp_path)])
+    captured_io = capsys.readouterr()
+    assert exit_io_err == ExitCode.ERROR
+    assert "[FILE ERROR]" in captured_io.err
+
+    # Invalid DSL -> exit 2
+    bad_file = tmp_path / "bad.slaf"
+    bad_file.write_text("node Broken { banana: 10ms }", encoding="utf-8")
+    exit_bad = main(["export", str(bad_file), "--format", "terraform"])
+    captured_bad = capsys.readouterr()
+    assert exit_bad == ExitCode.ERROR
+    assert "[SYNTAX ERROR]" in captured_bad.err

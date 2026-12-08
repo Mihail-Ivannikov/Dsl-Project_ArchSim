@@ -259,3 +259,19 @@ export interface CompareResponse {
   flows: FlowComparisonItem[];
   node_diffs: NodeCostDiff[];
 }
+
+export type ExportFormat = "adr" | "compose" | "prometheus" | "terraform" | "k8s";
+
+export interface ExportRequest {
+  source: string;
+  format: ExportFormat;
+  flow?: string | null;
+  percentile: Percentile;
+}
+
+export interface ExportResponse {
+  format: ExportFormat;
+  filename: string;
+  content_type: string;
+  content: string;
+}

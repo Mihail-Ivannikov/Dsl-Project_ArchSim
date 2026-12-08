@@ -7,6 +7,8 @@ import type {
   HealthResponse,
   CompareRequest,
   CompareResponse,
+  ExportRequest,
+  ExportResponse,
 } from "../types/analysis";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
@@ -93,4 +95,32 @@ export async function compareArchitectures(
   }
 
   return (await response.json()) as CompareResponse;
+}
+
+export async function exportArtifact(
+  request: ExportRequest,
+  signal?: AbortSignal
+): Promise<ExportResponse> {
+  const response = await fetch(`${API_BASE}/api/export`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+    signal,
+  });
+
+  if (response.status === 422) {
+    const body = (await response.json()) as Partial<ErrorResponse>;
+    const diagnostics = Array.isArray(body.diagnostics) ? body.diagnostics : [];
+    throw new ApiDiagnosticsError(
+      body.detail ?? "Cannot export invalid architecture.",
+      diagnostics,
+      422
+    );
+  }
+
+  if (!response.ok) {
+    throw new Error(`Export request failed with HTTP ${response.status}.`);
+  }
+
+  return (await response.json()) as ExportResponse;
 }

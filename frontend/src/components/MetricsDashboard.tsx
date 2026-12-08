@@ -1,4 +1,4 @@
-import type { FC, ReactElement, useEffect, useState } from "react";
+import { useEffect, useState, type FC, type ReactElement } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   XCircle,
 } from "lucide-react";
-import ComparePanel from ./ComparePanel
+import { ComparePanel } from "./ComparePanel";
 import type { AnalyzeResponse, FlowResult, Percentile, CompareResponse } from "../types/analysis";
 
 interface MetricsDashboardProps {
@@ -102,6 +102,9 @@ export const MetricsDashboard: FC<MetricsDashboardProps> = ({
   onSelectFlow,
   onSelectPercentile,
   onCollapse,
+  pinnedBaselineName,
+  comparison,
+  onUnpinBaseline,
 }) => {
   const activeFlow: FlowResult | null = analysis && analysis.flows.length > 0 ? analysis.flows[0] : null;
   const flowOptions =

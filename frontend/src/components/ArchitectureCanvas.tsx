@@ -35,6 +35,7 @@ import type {
   GraphNodeData,
   GraphPayload,
   LayoutDirection,
+  LintFinding,
   Percentile,
 } from "../types/analysis";
 import { buildLayoutedGraph } from "../utils/dagreLayout";
@@ -54,6 +55,7 @@ interface ArchitectureCanvasProps {
   layoutEpoch: number;
   isStale: boolean;
   catalog: CatalogResponse | null;
+  findings?: LintFinding[];
   leftOpen: boolean;
   rightOpen: boolean;
   activeFlow: string | null;
@@ -107,6 +109,7 @@ const ArchitectureCanvasInner: FC<ArchitectureCanvasProps> = ({
   layoutEpoch,
   isStale,
   catalog,
+  findings = [],
   leftOpen,
   rightOpen,
   activeFlow,
@@ -169,7 +172,7 @@ const ArchitectureCanvasInner: FC<ArchitectureCanvasProps> = ({
       return n;
     });
     return { nodes: overriddenNodes, edges: base.edges };
-  }, [graph, direction, percentile, userPositions]);
+  }, [graph, direction, percentile, findings, userPositions]);
 
   const fitTrigger = useMemo(() => {
     const ids = nodes.map((n) => n.id).join(",");

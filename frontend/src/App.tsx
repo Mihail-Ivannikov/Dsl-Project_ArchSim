@@ -2,44 +2,46 @@ import { useCallback, useEffect, useRef, useState, type FC } from "react";
 import {
   Check,
   Cpu,
+  Download,
   FilePlus2,
   Loader2,
   PanelLeft,
   PanelRight,
-  Save,
-  WifiOff,
   Pin,
   PinOff,
+  Save,
+  WifiOff,
 } from "lucide-react";
 import {
   analyzeArchitecture,
   ApiDiagnosticsError,
-  fetchCatalog,
   compareArchitectures,
+  fetchCatalog,
 } from "./api/client";
 import { ArchitectureCanvas } from "./components/ArchitectureCanvas";
 import { DslEditor } from "./components/DslEditor";
+import { ExportModal } from "./components/ExportModal";
 import { MetricsDashboard } from "./components/MetricsDashboard";
 import { DSL_PRESETS, type DslPreset } from "./data/presets";
 import type {
   AnalyzeResponse,
   CatalogResponse,
+  CompareResponse,
   DiagnosticItem,
   LayoutDirection,
   Percentile,
   SavedProject,
-  CompareResponse,
 } from "./types/analysis";
-import { buildUniqueNodeName, extractDeclaredNodeNames, isSyntaxReadyForFastCompile } from "./utils/slafHints";
+import {
+  buildUniqueNodeName,
+  extractDeclaredNodeNames,
+  isSyntaxReadyForFastCompile,
+} from "./utils/slafHints";
 import * as slafPatcher from "./utils/slafPatcher";
 
 const FAST_DEBOUNCE_MS = 600;
 const GRACE_DEBOUNCE_MS = 2200;
 const STORAGE_KEY = "archsim_saved_projects_v2";
-const [pinnedBaseline, setPinnedBaseline] = useState<{ name: string; source: string } | null>(null);
-const [comparison, setComparison] = useState<CompareResponse | null>(null);
-const latestValidSourceRef = useRef<string>(source);
-
 
 function loadSavedProjects(): SavedProject[] {
   try {
@@ -83,6 +85,13 @@ export const App: FC = () => {
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
 
+  const [pinnedBaseline, setPinnedBaseline] = useState<{ name: string; source: string } | null>(
+    null
+  );
+  const [comparison, setComparison] = useState<CompareResponse | null>(null);
+  const [showExportModal, setShowExportModal] = useState<boolean>(false);
+
+  const latestValidSourceRef = useRef<string>(source);
   const isFirstMountRef = useRef<boolean>(true);
   const prevCompileTickRef = useRef<number>(compileTick);
   const prevFlowRef = useRef<string | null>(selectedFlow);
@@ -175,6 +184,7 @@ export const App: FC = () => {
       controller.abort();
     };
   }, [source, selectedFlow, percentile, compileTick, autoCompile]);
+
   useEffect(() => {
     if (!pinnedBaseline || !analysis) {
       setComparison(null);
@@ -198,6 +208,7 @@ export const App: FC = () => {
 
     return () => controller.abort();
   }, [pinnedBaseline, analysis, selectedFlow, percentile]);
+
   const toggleLeftPanel = useCallback((): void => {
     setLeftOpen((prev) => !prev);
     setLayoutEpoch((n) => n + 1);
@@ -217,13 +228,22 @@ export const App: FC = () => {
     setLayoutEpoch((n) => n + 1);
   }, []);
 
-  const handleNodePositionChange = useCallback((id: string, pos: { x: number; y: number }): void => {
-    setUserPositions((prev) => ({ ...prev, [id]: pos }));
-  }, []);
+  const handleNodePositionChange = useCallback(
+    (id: string, pos: { x: number; y: number }): void => {
+      setUserPositions((prev) => ({ ...prev, [id]: pos }));
+    },
+    []
+  );
 
   // Bi-directional Visual Patching Operations
   const handleDropService = useCallback(
-    (params: { provider: string; service: string; category: string; x: number; y: number }): void => {
+    (params: {
+      provider: string;
+      service: string;
+      category: string;
+      x: number;
+      y: number;
+    }): void => {
       const declared = extractDeclaredNodeNames(source);
       const baseName = `${params.provider.toUpperCase()}_${params.service.replace(/[^a-zA-Z0-9]+/g, "_")}`;
       const uniqueName = buildUniqueNodeName(baseName, declared);
@@ -243,7 +263,13 @@ export const App: FC = () => {
   );
 
   const handleConnectEdge = useCallback(
-    (params: { source: string; target: string; network?: string; latency?: number; addStepToFlow?: string | null }): void => {
+    (params: {
+      source: string;
+      target: string;
+      network?: string;
+      latency?: number;
+      addStepToFlow?: string | null;
+    }): void => {
       const updated = slafPatcher.insertConnection(source, params);
       setSource(updated);
       setSelectedPresetKey("custom");
@@ -296,7 +322,12 @@ export const App: FC = () => {
   );
 
   const handleUpdateEdge = useCallback(
-    (sourceNode: string, targetNode: string, network: string | null, latency: number | null): void => {
+    (
+      sourceNode: string,
+      targetNode: string,
+      network: string | null,
+      latency: number | null
+    ): void => {
       const stripped = slafPatcher.deleteConnection(source, sourceNode, targetNode, false);
       const updated = slafPatcher.insertConnection(stripped, {
         source: sourceNode,
@@ -322,7 +353,12 @@ export const App: FC = () => {
   );
 
   const handleCreateFlow = useCallback(
-    (params: { name: string; maxLatency?: number | null; maxBudget?: number | null; steps: Array<{ source: string; target: string }> }): void => {
+    (params: {
+      name: string;
+      maxLatency?: number | null;
+      maxBudget?: number | null;
+      steps: Array<{ source: string; target: string }>;
+    }): void => {
       const updated = slafPatcher.insertFlow(source, params);
       setSource(updated);
       setSelectedPresetKey("custom");
@@ -455,7 +491,11 @@ export const App: FC = () => {
               <>
                 <Save className="h-3.5 w-3.5 text-emerald-400" />
                 <span>Save .slaf</span>
-                <button
+              </>
+            )}
+          </button>
+
+          <button
             type="button"
             disabled={!pinnedBaseline && (!analysis || diagnostics.length > 0)}
             onClick={() => {
@@ -490,8 +530,16 @@ export const App: FC = () => {
               </>
             )}
           </button>
-              </>
-            )}
+
+          <button
+            type="button"
+            disabled={!analysis || diagnostics.length > 0}
+            onClick={() => setShowExportModal(true)}
+            title="Export ADR, Docker Compose, Prometheus, Terraform, or Kubernetes artifacts"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-sky-600/60 bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
+          >
+            <Download className="h-3.5 w-3.5 text-sky-400" />
+            <span>Export</span>
           </button>
         </div>
 
@@ -569,6 +617,7 @@ export const App: FC = () => {
           layoutEpoch={layoutEpoch}
           isStale={diagnostics.length > 0 && analysis !== null}
           catalog={catalog}
+          findings={analysis?.findings ?? []}
           leftOpen={leftOpen}
           rightOpen={rightOpen}
           activeFlow={selectedFlow ?? analysis?.active_flow ?? null}
@@ -610,6 +659,15 @@ export const App: FC = () => {
           />
         )}
       </main>
+
+      {showExportModal && (
+        <ExportModal
+          source={latestValidSourceRef.current}
+          activeFlow={selectedFlow ?? analysis?.active_flow ?? null}
+          percentile={percentile}
+          onClose={() => setShowExportModal(false)}
+        />
+      )}
     </div>
   );
 };

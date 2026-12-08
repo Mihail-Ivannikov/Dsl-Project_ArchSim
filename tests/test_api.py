@@ -403,3 +403,44 @@ def test_compare_endpoint_returns_200_and_422_on_error(client: TestClient) -> No
     )
     assert err_res.status_code == 422
     assert "Candidate error" in err_res.json()["detail"]
+
+@pytest.mark.parametrize(
+    "fmt, expected_filename, expected_snippet",
+    [
+        ("adr", "architecture-decision-record.md", "flowchart LR"),
+        ("compose", "docker-compose.generated.yml", "backend-service:"),
+        ("prometheus", "prometheus-rules.yml", "> 0.12"),
+        ("terraform", "main.tf", "STARTER SKELETON / SCAFFOLDING ONLY"),
+        ("k8s", "k8s-manifests.yml", "kind: Deployment"),
+    ]
+)
+def test_export_endpoint_all_formats(
+    client: TestClient,
+    fmt: str,
+    expected_filename: str,
+    expected_snippet: str
+) -> None:
+    res = client.post(
+        "/api/export",
+        json={"source": ECOMMERCE_CLOUD_SOURCE, "format": fmt, "percentile": "p95"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["format"] == fmt
+    assert data["filename"] == expected_filename
+    assert expected_snippet in data["content"]
+
+
+def test_export_endpoint_rejects_invalid_format_and_dsl(client: TestClient) -> None:
+    bad_fmt = client.post(
+        "/api/export",
+        json={"source": ECOMMERCE_CLOUD_SOURCE, "format": "ansible"},
+    )
+    assert bad_fmt.status_code == 422
+
+    bad_dsl = client.post(
+        "/api/export",
+        json={"source": "node Bad { unknown: 1 }", "format": "adr"},
+    )
+    assert bad_dsl.status_code == 422
+    assert len(bad_dsl.json()["diagnostics"]) == 1

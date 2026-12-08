@@ -175,3 +175,75 @@ class CatalogResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: Literal["ok"]
     version: str
+
+
+
+
+DiffStatusLiteral = Literal["added", "removed", "modified", "unchanged"]
+
+
+class CompareRequest(BaseModel):
+    baseline_source: str
+    candidate_source: str
+    flow: str | None = None
+    percentile: Literal["p50", "p95"] = "p95"
+
+
+class NodeCostDiffSchema(BaseModel):
+    node_name: str
+    status: DiffStatusLiteral
+    provider: str
+    service: str
+    baseline_cost: float
+    candidate_cost: float
+    delta_cost: float
+    baseline_replicas: int
+    candidate_replicas: int
+    delta_replicas: int
+    is_override: bool
+
+
+class FlowComparisonSchema(BaseModel):
+    flow_name: str
+    status: DiffStatusLiteral
+    baseline_latency: int | None
+    candidate_latency: int | None
+    delta_latency: int | None
+    baseline_latency_p50: int | None
+    candidate_latency_p50: int | None
+    delta_latency_p50: int | None
+    baseline_latency_p95: int | None
+    candidate_latency_p95: int | None
+    delta_latency_p95: int | None
+    baseline_cold_miss_p95: int | None
+    candidate_cold_miss_p95: int | None
+    delta_cold_miss_p95: int | None
+    baseline_availability_pct: float | None
+    candidate_availability_pct: float | None
+    delta_availability_pct: float | None
+    baseline_downtime_minutes: float | None
+    candidate_downtime_minutes: float | None
+    delta_downtime_minutes: float | None
+    baseline_bottleneck: TraceItemSchema | None
+    candidate_bottleneck: TraceItemSchema | None
+    bottleneck_shifted: bool
+    baseline_compliant: bool | None
+    candidate_compliant: bool | None
+    compliance_improved: bool
+    compliance_regressed: bool
+
+
+class CompareResponse(BaseModel):
+    percentile: Literal["p50", "p95"]
+    baseline_total_cost: float
+    candidate_total_cost: float
+    delta_total_cost: float
+    baseline_critical_findings: int
+    candidate_critical_findings: int
+    delta_critical_findings: int
+    baseline_warning_findings: int
+    candidate_warning_findings: int
+    delta_warning_findings: int
+    is_regression: bool
+    flows: list[FlowComparisonSchema]
+    node_diffs: list[NodeCostDiffSchema]

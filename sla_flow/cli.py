@@ -1,6 +1,13 @@
 from sla_flow.linter import LintFinding, LintSeverity
 import argparse
 import json
+from sla_flow.comparator import (
+    ArchitectureComparator,
+    ComparisonReport,
+    DiffStatus,
+    FlowComparisonItem,
+    NodeCostDiff
+)
 import sys
 from decimal import Decimal, ROUND_HALF_UP
 from enum import IntEnum
@@ -446,7 +453,312 @@ class ReportFormatter:
             str: Prefixed file error message.
         """
         return f"[FILE ERROR] Cannot read '{file_path}': {error}"
+    @staticmethod
+    def _format_signed_int(value: int, suffix: str = "") -> str:
+        """
+        Format a signed integer delta with explicit '+' or '-' prefix.
 
+        Args:
+            value (int): Integer delta value.
+            suffix (str): Optional unit suffix (e.g., 'ms').
+
+        Returns:
+            str: Signed delta string.
+        """
+        sign = "+" if value > 0 else ""
+        return f"{sign}{value}{suffix}"
+
+    @staticmethod
+    def _format_signed_usd(value: Decimal) -> str:
+        """
+        Format a signed USD monetary delta with two decimal places.
+
+        Args:
+            value (Decimal): Monetary delta.
+
+        Returns:
+            str: Formatted signed currency string (e.g., '-$4.60', '+$12.00', '$0.00').
+        """
+        if value > Decimal("0"):
+            return f"+${value:.2f}"
+        if value < Decimal("0"):
+            return f"-${abs(value):.2f}"
+        return "$0.00"
+
+    def format_comparison_report(
+        self,
+        report: ComparisonReport,
+        baseline_label: str,
+        candidate_label: str
+    ) -> str:
+        """
+        Format a ComparisonReport into an aligned terminal what-if diff report.
+
+        Args:
+            report (ComparisonReport): Computed comparison deltas across cost, flows, and audits.
+            baseline_label (str): Display label or path for the baseline architecture.
+            candidate_label (str): Display label or path for the candidate architecture.
+
+        Returns:
+            str: Formatted multi-line terminal comparison report.
+        """
+        divider = "=" * 60
+        sub_divider = "-" * 60
+
+        all_unchanged = (
+            report.delta_total_cost == Decimal("0.00")
+            and report.delta_critical_findings == 0
+            and report.delta_warning_findings == 0
+            and all(f.status == DiffStatus.UNCHANGED for f in report.flows)
+            and all(n.status == DiffStatus.UNCHANGED for n in report.node_diffs)
+        )
+        if report.is_regression:
+            verdict = "REGRESSION DETECTED"
+        elif all_unchanged:
+            verdict = "NO CHANGE"
+        else:
+            verdict = "MODIFIED / IMPROVED (0 regressions)"
+
+        lines = [
+            divider,
+            "Architecture What-If Comparison",
+            f"Baseline  : {baseline_label}",
+            f"Candidate : {candidate_label}",
+            f"Percentile: {report.percentile.value}",
+            divider,
+            "Summary Deltas:",
+            f"  Monthly Cost        : ${report.baseline_total_cost:.2f} -> "
+            f"${report.candidate_total_cost:.2f} ({self._format_signed_usd(report.delta_total_cost)}/month)",
+            f"  Critical Audit Risks: {report.baseline_critical_findings} -> "
+            f"{report.candidate_critical_findings} ({self._format_signed_int(report.delta_critical_findings)})",
+            f"  Warning Audit Risks : {report.baseline_warning_findings} -> "
+            f"{report.candidate_warning_findings} ({self._format_signed_int(report.delta_warning_findings)})",
+            f"  Overall Verdict     : {verdict}",
+        ]
+
+        if report.flows:
+            lines.extend(["", "Flow Comparisons:", sub_divider])
+            for flow in report.flows:
+                lines.append(f"Flow: {flow.flow_name} ({flow.status.value.upper()})")
+                if flow.status == DiffStatus.ADDED:
+                    status_str = "PASS" if flow.candidate_compliant else "FAIL"
+                    lines.append(
+                        f"  Added Flow     : {flow.candidate_latency}ms ({report.percentile.value}), "
+                        f"Availability {flow.candidate_availability_pct}%, Status {status_str}"
+                    )
+                elif flow.status == DiffStatus.REMOVED:
+                    lines.append(f"  Removed Flow   : was {flow.baseline_latency}ms ({report.percentile.value})")
+                else:
+                    base_st = "PASS" if flow.baseline_compliant else "FAIL"
+                    cand_st = "PASS" if flow.candidate_compliant else "FAIL"
+                    lines.append(f"  Status         : {base_st} -> {cand_st}")
+                    if flow.delta_latency_p95 is not None:
+                        lines.append(
+                            f"  Latency (p95)  : {flow.baseline_latency_p95}ms -> "
+                            f"{flow.candidate_latency_p95}ms ({self._format_signed_int(flow.delta_latency_p95, 'ms')})"
+                        )
+                    if flow.delta_latency_p50 is not None:
+                        lines.append(
+                            f"  Latency (p50)  : {flow.baseline_latency_p50}ms -> "
+                            f"{flow.candidate_latency_p50}ms ({self._format_signed_int(flow.delta_latency_p50, 'ms')})"
+                        )
+                    if flow.delta_cold_miss_p95 is not None:
+                        lines.append(
+                            f"  Cold-Miss (p95): {flow.baseline_cold_miss_p95}ms -> "
+                            f"{flow.candidate_cold_miss_p95}ms ({self._format_signed_int(flow.delta_cold_miss_p95, 'ms')})"
+                        )
+                    if flow.delta_availability_pct is not None:
+                        avail_sign = "+" if flow.delta_availability_pct > Decimal("0") else ""
+                        lines.append(
+                            f"  Availability   : {flow.baseline_availability_pct}% -> "
+                            f"{flow.candidate_availability_pct}% ({avail_sign}{flow.delta_availability_pct}%)"
+                        )
+                    if flow.delta_downtime_minutes is not None:
+                        down_sign = "+" if flow.delta_downtime_minutes > Decimal("0") else ""
+                        lines.append(
+                            f"  Downtime Est.  : {flow.baseline_downtime_minutes}m -> "
+                            f"{flow.candidate_downtime_minutes}m ({down_sign}{flow.delta_downtime_minutes} min/month)"
+                        )
+                    if flow.baseline_bottleneck is not None and flow.candidate_bottleneck is not None:
+                        shift_tag = " [SHIFTED]" if flow.bottleneck_shifted else ""
+                        lines.append(
+                            f"  Bottleneck     : {flow.baseline_bottleneck.name} ({flow.baseline_bottleneck.latency}ms) -> "
+                            f"{flow.candidate_bottleneck.name} ({flow.candidate_bottleneck.latency}ms){shift_tag}"
+                        )
+
+        if report.node_diffs:
+            lines.extend(["", "Bill of Materials (BOM) Diffs:", sub_divider])
+            headers = ("Node", "Status", "Rep", "Baseline $/mo", "Candidate $/mo", "Delta $/mo")
+            rows = [
+                (
+                    item.node_name,
+                    item.status.value.upper(),
+                    f"{item.baseline_replicas}->{item.candidate_replicas}",
+                    f"${item.baseline_cost:.2f}",
+                    f"${item.candidate_cost:.2f}",
+                    self._format_signed_usd(item.delta_cost),
+                )
+                for item in report.node_diffs
+            ]
+            widths = [
+                max(len(headers[col]), max(len(row[col]) for row in rows))
+                for col in range(len(headers))
+            ]
+            header_line = (
+                f"{headers[0]:<{widths[0]}}  "
+                f"{headers[1]:<{widths[1]}}  "
+                f"{headers[2]:>{widths[2]}}  "
+                f"{headers[3]:>{widths[3]}}  "
+                f"{headers[4]:>{widths[4]}}  "
+                f"{headers[5]:>{widths[5]}}"
+            )
+            lines.append(header_line)
+            lines.append("-" * len(header_line))
+            for row in rows:
+                lines.append(
+                    f"{row[0]:<{widths[0]}}  "
+                    f"{row[1]:<{widths[1]}}  "
+                    f"{row[2]:>{widths[2]}}  "
+                    f"{row[3]:>{widths[3]}}  "
+                    f"{row[4]:>{widths[4]}}  "
+                    f"{row[5]:>{widths[5]}}"
+                )
+
+        return "\n".join(lines)
+
+    @staticmethod
+    def _serialize_node_diff(diff: NodeCostDiff) -> dict[str, Any]:
+        """
+        Convert a NodeCostDiff into a JSON-serializable dictionary.
+
+        Args:
+            diff (NodeCostDiff): Per-node BOM comparison item.
+
+        Returns:
+            dict[str, Any]: Serialized node diff dictionary.
+        """
+        return {
+            "node_name": diff.node_name,
+            "status": diff.status.value,
+            "provider": diff.provider,
+            "service": diff.service,
+            "baseline_cost": float(diff.baseline_cost),
+            "candidate_cost": float(diff.candidate_cost),
+            "delta_cost": float(diff.delta_cost),
+            "baseline_replicas": diff.baseline_replicas,
+            "candidate_replicas": diff.candidate_replicas,
+            "delta_replicas": diff.delta_replicas,
+            "is_override": diff.is_override,
+        }
+
+    @staticmethod
+    def _serialize_flow_comparison(flow: FlowComparisonItem) -> dict[str, Any]:
+        """
+        Convert a FlowComparisonItem into a JSON-serializable dictionary.
+
+        Args:
+            flow (FlowComparisonItem): Per-flow comparison item.
+
+        Returns:
+            dict[str, Any]: Serialized flow comparison dictionary.
+        """
+        return {
+            "flow_name": flow.flow_name,
+            "status": flow.status.value,
+            "baseline_latency": flow.baseline_latency,
+            "candidate_latency": flow.candidate_latency,
+            "delta_latency": flow.delta_latency,
+            "baseline_latency_p50": flow.baseline_latency_p50,
+            "candidate_latency_p50": flow.candidate_latency_p50,
+            "delta_latency_p50": flow.delta_latency_p50,
+            "baseline_latency_p95": flow.baseline_latency_p95,
+            "candidate_latency_p95": flow.candidate_latency_p95,
+            "delta_latency_p95": flow.delta_latency_p95,
+            "baseline_cold_miss_p95": flow.baseline_cold_miss_p95,
+            "candidate_cold_miss_p95": flow.candidate_cold_miss_p95,
+            "delta_cold_miss_p95": flow.delta_cold_miss_p95,
+            "baseline_availability_pct": (
+                float(flow.baseline_availability_pct)
+                if flow.baseline_availability_pct is not None
+                else None
+            ),
+            "candidate_availability_pct": (
+                float(flow.candidate_availability_pct)
+                if flow.candidate_availability_pct is not None
+                else None
+            ),
+            "delta_availability_pct": (
+                float(flow.delta_availability_pct)
+                if flow.delta_availability_pct is not None
+                else None
+            ),
+            "baseline_downtime_minutes": (
+                float(flow.baseline_downtime_minutes)
+                if flow.baseline_downtime_minutes is not None
+                else None
+            ),
+            "candidate_downtime_minutes": (
+                float(flow.candidate_downtime_minutes)
+                if flow.candidate_downtime_minutes is not None
+                else None
+            ),
+            "delta_downtime_minutes": (
+                float(flow.delta_downtime_minutes)
+                if flow.delta_downtime_minutes is not None
+                else None
+            ),
+            "baseline_bottleneck": (
+                {
+                    "name": flow.baseline_bottleneck.name,
+                    "item_type": flow.baseline_bottleneck.item_type.value,
+                    "latency": flow.baseline_bottleneck.latency,
+                }
+                if flow.baseline_bottleneck is not None
+                else None
+            ),
+            "candidate_bottleneck": (
+                {
+                    "name": flow.candidate_bottleneck.name,
+                    "item_type": flow.candidate_bottleneck.item_type.value,
+                    "latency": flow.candidate_bottleneck.latency,
+                }
+                if flow.candidate_bottleneck is not None
+                else None
+            ),
+            "bottleneck_shifted": flow.bottleneck_shifted,
+            "baseline_compliant": flow.baseline_compliant,
+            "candidate_compliant": flow.candidate_compliant,
+            "compliance_improved": flow.compliance_improved,
+            "compliance_regressed": flow.compliance_regressed,
+        }
+
+    def format_comparison_json(self, report: ComparisonReport) -> str:
+        """
+        Serialize a ComparisonReport into pretty-printed JSON.
+
+        Args:
+            report (ComparisonReport): Computed comparison report.
+
+        Returns:
+            str: Formatted JSON string.
+        """
+        payload = {
+            "percentile": report.percentile.value,
+            "baseline_total_cost": float(report.baseline_total_cost),
+            "candidate_total_cost": float(report.candidate_total_cost),
+            "delta_total_cost": float(report.delta_total_cost),
+            "baseline_critical_findings": report.baseline_critical_findings,
+            "candidate_critical_findings": report.candidate_critical_findings,
+            "delta_critical_findings": report.delta_critical_findings,
+            "baseline_warning_findings": report.baseline_warning_findings,
+            "candidate_warning_findings": report.candidate_warning_findings,
+            "delta_warning_findings": report.delta_warning_findings,
+            "is_regression": report.is_regression,
+            "flows": [self._serialize_flow_comparison(f) for f in report.flows],
+            "node_diffs": [self._serialize_node_diff(n) for n in report.node_diffs],
+        }
+        return json.dumps(payload, indent=2)
+    
 
 def build_parser() -> argparse.ArgumentParser:
     """
@@ -494,9 +806,111 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Exit with code 2 if any CRITICAL architecture linter findings are detected."
     )
+    compare_parser = subparsers.add_parser(
+        "compare",
+        help="Compare a baseline .slaf architecture against a candidate .slaf architecture."
+    )
+    compare_parser.add_argument(
+        "baseline",
+        type=Path,
+        help="Path to the baseline .slaf architecture file."
+    )
+    compare_parser.add_argument(
+        "candidate",
+        type=Path,
+        help="Path to the candidate .slaf architecture file."
+    )
+    compare_parser.add_argument(
+        "-f",
+        "--flow",
+        type=str,
+        default=None,
+        help="Optional name of a specific flow to compare."
+    )
+    compare_parser.add_argument(
+        "-p",
+        "--percentile",
+        choices=[Percentile.P50.value, Percentile.P95.value],
+        default=Percentile.P95.value,
+        help="Latency percentile for comparison (default: p95)."
+    )
+    compare_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON comparison payload."
+    )
+    compare_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit with code 2 if the candidate has any CRITICAL linter findings."
+    )
 
     return parser
 
+def handle_compare(
+    args: argparse.Namespace,
+    pipeline: SLAFlowPipeline,
+    formatter: ReportFormatter,
+    graph_serializer: GraphSerializer
+) -> int:
+    """
+    Execute the 'compare' subcommand, evaluating baseline vs candidate architectures.
+
+    Args:
+        args (argparse.Namespace): Parsed CLI arguments containing 'baseline' and 'candidate'.
+        pipeline (SLAFlowPipeline): Orchestrator instance for running analysis.
+        formatter (ReportFormatter): Formatter instance for terminal or JSON output.
+        graph_serializer (GraphSerializer): Unused graph serializer matching command handler signature.
+
+    Returns:
+        int: Process exit code (0 = pass, 1 = violation/regression, 2 = error/--strict critical).
+    """
+    _ = graph_serializer
+    percentile = Percentile(getattr(args, "percentile", Percentile.P95.value))
+    use_json = bool(getattr(args, "json", False))
+    strict = bool(getattr(args, "strict", False))
+
+    try:
+        baseline_bundle = pipeline.analyze_file(
+            args.baseline, flow_name=args.flow, percentile=percentile
+        )
+    except SLAFlowException as err:
+        print(f"[BASELINE] {formatter.format_error(err)}", file=sys.stderr)
+        return int(ExitCode.ERROR)
+    except (OSError, UnicodeDecodeError) as err:
+        print(f"[BASELINE] {formatter.format_file_error(args.baseline, err)}", file=sys.stderr)
+        return int(ExitCode.ERROR)
+
+    try:
+        candidate_bundle = pipeline.analyze_file(
+            args.candidate, flow_name=args.flow, percentile=percentile
+        )
+    except SLAFlowException as err:
+        print(f"[CANDIDATE] {formatter.format_error(err)}", file=sys.stderr)
+        return int(ExitCode.ERROR)
+    except (OSError, UnicodeDecodeError) as err:
+        print(f"[CANDIDATE] {formatter.format_file_error(args.candidate, err)}", file=sys.stderr)
+        return int(ExitCode.ERROR)
+
+    report = ArchitectureComparator().compare(baseline_bundle, candidate_bundle)
+
+    if use_json:
+        print(formatter.format_comparison_json(report), file=sys.stdout)
+    else:
+        print(
+            formatter.format_comparison_report(
+                report,
+                baseline_label=str(args.baseline),
+                candidate_label=str(args.candidate)
+            ),
+            file=sys.stdout
+        )
+
+    if strict and report.candidate_critical_findings > 0:
+        return int(ExitCode.ERROR)
+    if not candidate_bundle.is_compliant or report.is_regression:
+        return int(ExitCode.SLA_VIOLATION)
+    return int(ExitCode.PASS)
 
 def handle_analyze(
     args: argparse.Namespace,
@@ -578,6 +992,7 @@ def main(argv: list[str] | None = None) -> int:
 
     command_handlers = {
         "analyze": handle_analyze,
+        "compare": handle_compare,
     }
 
     handler = command_handlers.get(args.command)

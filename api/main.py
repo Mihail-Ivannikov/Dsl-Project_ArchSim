@@ -16,6 +16,10 @@ from api.schemas import (
     HealthResponse,
     TraceItemSchema,
     LintFindingSchema,
+    CompareRequest,
+    CompareResponse,
+    FlowComparisonSchema,
+    NodeCostDiffSchema,
 )
 from sla_flow.linter import LintFinding
 from sla_flow.catalog import CloudCatalog
@@ -33,7 +37,12 @@ from sla_flow.exceptions import (
 )
 from sla_flow.graph import GraphSerializer
 from sla_flow.pipeline import AnalysisBundle, SLAFlowPipeline
-
+from sla_flow.comparator import (
+    ArchitectureComparator,
+    ComparisonReport,
+    FlowComparisonItem,
+    NodeCostDiff,
+)
 
 DiagnosticStage = Literal["lexical", "syntax", "semantic", "execution", "catalog", "unknown"]
 
@@ -262,6 +271,158 @@ def _map_bundle_to_response(
         findings=[_map_lint_finding(f) for f in bundle.findings]
     )
 
+def _map_diff_status(value: str) -> Literal["added", "removed", "modified", "unchanged"]:
+    """
+    Narrow a DiffStatus string value to its Literal schema type.
+
+    Args:
+        value (str): DiffStatus enum value.
+
+    Returns:
+        Literal["added", "removed", "modified", "unchanged"]: Typed diff status.
+    """
+    if value == "added":
+        return "added"
+    if value == "removed":
+        return "removed"
+    if value == "modified":
+        return "modified"
+    return "unchanged"
+
+
+def _map_node_cost_diff(diff: NodeCostDiff) -> NodeCostDiffSchema:
+    """
+    Map a domain NodeCostDiff to its Pydantic schema.
+
+    Args:
+        diff (NodeCostDiff): Per-node cost diff.
+
+    Returns:
+        NodeCostDiffSchema: Serialized node diff schema.
+    """
+    return NodeCostDiffSchema(
+        node_name=diff.node_name,
+        status=_map_diff_status(diff.status.value),
+        provider=diff.provider,
+        service=diff.service,
+        baseline_cost=float(diff.baseline_cost),
+        candidate_cost=float(diff.candidate_cost),
+        delta_cost=float(diff.delta_cost),
+        baseline_replicas=diff.baseline_replicas,
+        candidate_replicas=diff.candidate_replicas,
+        delta_replicas=diff.delta_replicas,
+        is_override=diff.is_override,
+    )
+
+
+def _map_flow_comparison(flow: FlowComparisonItem) -> FlowComparisonSchema:
+    """
+    Map a domain FlowComparisonItem to its Pydantic schema.
+
+    Args:
+        flow (FlowComparisonItem): Per-flow comparison item.
+
+    Returns:
+        FlowComparisonSchema: Serialized flow comparison schema.
+    """
+    return FlowComparisonSchema(
+        flow_name=flow.flow_name,
+        status=_map_diff_status(flow.status.value),
+        baseline_latency=flow.baseline_latency,
+        candidate_latency=flow.candidate_latency,
+        delta_latency=flow.delta_latency,
+        baseline_latency_p50=flow.baseline_latency_p50,
+        candidate_latency_p50=flow.candidate_latency_p50,
+        delta_latency_p50=flow.delta_latency_p50,
+        baseline_latency_p95=flow.baseline_latency_p95,
+        candidate_latency_p95=flow.candidate_latency_p95,
+        delta_latency_p95=flow.delta_latency_p95,
+        baseline_cold_miss_p95=flow.baseline_cold_miss_p95,
+        candidate_cold_miss_p95=flow.candidate_cold_miss_p95,
+        delta_cold_miss_p95=flow.delta_cold_miss_p95,
+        baseline_availability_pct=(
+            float(flow.baseline_availability_pct)
+            if flow.baseline_availability_pct is not None
+            else None
+        ),
+        candidate_availability_pct=(
+            float(flow.candidate_availability_pct)
+            if flow.candidate_availability_pct is not None
+            else None
+        ),
+        delta_availability_pct=(
+            float(flow.delta_availability_pct)
+            if flow.delta_availability_pct is not None
+            else None
+        ),
+        baseline_downtime_minutes=(
+            float(flow.baseline_downtime_minutes)
+            if flow.baseline_downtime_minutes is not None
+            else None
+        ),
+        candidate_downtime_minutes=(
+            float(flow.candidate_downtime_minutes)
+            if flow.candidate_downtime_minutes is not None
+            else None
+        ),
+        delta_downtime_minutes=(
+            float(flow.delta_downtime_minutes)
+            if flow.delta_downtime_minutes is not None
+            else None
+        ),
+        baseline_bottleneck=(
+            TraceItemSchema(
+                name=flow.baseline_bottleneck.name,
+                item_type="component" if flow.baseline_bottleneck.item_type.value == "component" else "connection",
+                latency=flow.baseline_bottleneck.latency,
+            )
+            if flow.baseline_bottleneck is not None
+            else None
+        ),
+        candidate_bottleneck=(
+            TraceItemSchema(
+                name=flow.candidate_bottleneck.name,
+                item_type="component" if flow.candidate_bottleneck.item_type.value == "component" else "connection",
+                latency=flow.candidate_bottleneck.latency,
+            )
+            if flow.candidate_bottleneck is not None
+            else None
+        ),
+        bottleneck_shifted=flow.bottleneck_shifted,
+        baseline_compliant=flow.baseline_compliant,
+        candidate_compliant=flow.candidate_compliant,
+        compliance_improved=flow.compliance_improved,
+        compliance_regressed=flow.compliance_regressed,
+    )
+
+
+def _map_comparison_report(report: ComparisonReport) -> CompareResponse:
+    """
+    Map a domain ComparisonReport to a CompareResponse Pydantic model.
+
+    Args:
+        report (ComparisonReport): Computed architecture comparison report.
+
+    Returns:
+        CompareResponse: Validated API comparison response.
+    """
+    pct: Literal["p50", "p95"] = "p50" if report.percentile == Percentile.P50 else "p95"
+    return CompareResponse(
+        percentile=pct,
+        baseline_total_cost=float(report.baseline_total_cost),
+        candidate_total_cost=float(report.candidate_total_cost),
+        delta_total_cost=float(report.delta_total_cost),
+        baseline_critical_findings=report.baseline_critical_findings,
+        candidate_critical_findings=report.candidate_critical_findings,
+        delta_critical_findings=report.delta_critical_findings,
+        baseline_warning_findings=report.baseline_warning_findings,
+        candidate_warning_findings=report.candidate_warning_findings,
+        delta_warning_findings=report.delta_warning_findings,
+        is_regression=report.is_regression,
+        flows=[_map_flow_comparison(f) for f in report.flows],
+        node_diffs=[_map_node_cost_diff(n) for n in report.node_diffs],
+    )
+
 def create_app(catalog: CloudCatalog | None = None) -> FastAPI:
     """
     Create and configure the FastAPI application instance with an immutable CloudCatalog.
@@ -313,6 +474,56 @@ def create_app(catalog: CloudCatalog | None = None) -> FastAPI:
         response_model=AnalyzeResponse,
         responses={422: {"model": ErrorResponse}},
     )
+
+    @app.post(
+        "/api/compare",
+        response_model=CompareResponse,
+        responses={422: {"model": ErrorResponse}},
+    )
+    def compare_architectures(request: CompareRequest) -> CompareResponse | JSONResponse:
+        """
+        Compare a baseline SLA-Flow DSL source against a candidate DSL source.
+
+        Args:
+            request (CompareRequest): Baseline source, candidate source, optional flow, and percentile.
+
+        Returns:
+            CompareResponse | JSONResponse: Structured comparison deltas (200) or compilation diagnostics (422).
+        """
+        pipeline = SLAFlowPipeline(catalog=active_catalog)
+        percentile = Percentile(request.percentile)
+
+        try:
+            baseline_bundle = pipeline.analyze_source(
+                request.baseline_source,
+                flow_name=request.flow,
+                percentile=percentile,
+            )
+        except SLAFlowException as err:
+            error_payload = _exception_to_error_response(err)
+            prefixed = ErrorResponse(
+                detail=f"Baseline error: {error_payload.detail}",
+                diagnostics=error_payload.diagnostics,
+            )
+            return JSONResponse(status_code=422, content=prefixed.model_dump())
+
+        try:
+            candidate_bundle = pipeline.analyze_source(
+                request.candidate_source,
+                flow_name=request.flow,
+                percentile=percentile,
+            )
+        except SLAFlowException as err:
+            error_payload = _exception_to_error_response(err)
+            prefixed = ErrorResponse(
+                detail=f"Candidate error: {error_payload.detail}",
+                diagnostics=error_payload.diagnostics,
+            )
+            return JSONResponse(status_code=422, content=prefixed.model_dump())
+
+        report = ArchitectureComparator().compare(baseline_bundle, candidate_bundle)
+        return _map_comparison_report(report)
+
     def analyze(request: AnalyzeRequest) -> AnalyzeResponse | JSONResponse:
         """
         Compile, validate, and simulate an SLA-Flow DSL source script.

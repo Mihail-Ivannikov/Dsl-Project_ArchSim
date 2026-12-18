@@ -1,11 +1,12 @@
 name: ArchSim Architecture PR Gate
 
 on:
-  pull_request:
+  push: &trigger_config
     paths:
       - "**/*.slaf"
       - "sla_flow/**"
       - "api/**"
+  pull_request: *trigger_config
   workflow_dispatch:
 
 jobs:

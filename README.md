@@ -1,98 +1,376 @@
-# ArchSim (SLA-Flow v2)
+# ArchSim (SLA-Flow v3)
+### Платформа статичного моделювання архітектури, аналізу продуктивності, надійності та оцінки витрат
+ArchSim (SLA-Flow v3) - це предметно-орієнтована мова DSL, компілятор, рушій математичної симуляції, статичний DevOps-лінтер, компаратор архітектурних сценаріїв, генератор інженерних артефактів та інтерактивна вебстудія. Система забезпечує формальний опис розподілених хмарних архітектур і детерміновану перевірку контрактів затримки SLA, композитної доступності, місячного бюджету та експлуатаційних ризиків.
 
-**ArchSim (SLA-Flow v2)** is an Architecture-as-Code (AaC) static modeling and performance/cost simulator driven by a custom Domain-Specific Language (`.slaf`).
 
-Architects describe cloud infrastructure nodes, network boundaries, sequential execution flows, latency SLA limits, and monthly financial budgets. A hand-written Python 3.12+ compiler and dual simulation engine evaluates modeled latency (`p50` / `p95`), calculates monthly AWS/Azure/custom cloud costs (`$/month`), identifies bottlenecks, and renders an interactive visual architecture studio.
+## Зміст
 
-> **Scope Note:** ArchSim performs deterministic logical modeling using an offline pricing/latency catalog (`sla_flow/data/catalog.json`). It does not deploy cloud resources or collect live production telemetry.
+1. [Загальна архітектура системи та структурні діаграми](#3-загальна-архітектура-системи-та-структурні-діаграми)
+2. [Мова `.slaf`: конструкції та конвеєр компіляції](#4-мова-slaf-конструкції-та-конвеєр-компіляції)
+3. [Офлайн-каталог хмарних сервісів та мережевих профілів](#5-офлайн-каталог-хмарних-сервісів-та-мережевих-профілів)
+4. [Математичні моделі симуляції](#6-математичні-моделі-симуляції)
+5. [Автоматизований статичний DevOps-лінтер](#7-автоматизований-статичний-devops-лінтер)
+6. [Компаратор сценаріїв та п'ять DevOps-експортерів](#8-компаратор-сценаріїв-та-пять-devops-експортерів)
+7. [CLI, HTTP API, двонаправлена вебстудія та CI/CD Gate](#9-cli-http-api-двонаправлена-вебстудія-та-cicd-gate)
+8. [Етапи побудови, вирішені інженерні виклики та верифікація](#10-етапи-побудови-вирішені-інженерні-виклики-та-верифікація)
+9. [Технічні межі статичної моделі](#11-технічні-межі-статичної-моделі)
+
+## 1. Загальна архітектура системи та структурні діаграми
+
+### 1.1 Багаторівнева архітектура та ізоляція залежностей
+
+Система складається з шести ізольованих рівнів із суворо односпрямованим ациклічним графом залежностей (DAG). Пакет `sla_flow/` (15 прикладних модулів + точка входу `__main__.py`) не імпортує FastAPI, Pydantic або жодних сторонніх бібліотек, що дозволяє використовувати ядро автономно з CLI або як Python-бібліотеку.
+
+```mermaid
+flowchart TB
+    subgraph L6["Рівень 6 - Зовнішні інтерфейси та клієнти"]
+        React["Вебстудія React 18 / TypeScript<br/>(Monaco · React Flow · Dagre · Tailwind)"]
+        CLI["Інтерфейс командного рядка CLI<br/>(analyze · compare · export · коди 0/1/2)"]
+        FastAPI["HTTP-адаптер FastAPI<br/>(/health · /catalog · /analyze · /compare · /export)"]
+    end
+
+    subgraph L5["Рівень 5 - Оркестрація та прикладні сервіси"]
+        Pipeline["Фасад конвеєра (AnalysisBundle)"]
+        Graph["Серіалізатор топології графа"]
+        Comparator["Компаратор архітектурних сценаріїв"]
+        Exporters["Генератор DevOps-артефактів (5 форматів)"]
+    end
+
+    subgraph L4["Рівень 4 - Доменні рушії та аудит"]
+        Engine["Рушій симуляції затримок і доступності"]
+        Cost["FinOps-рушій вартості (Decimal BOM)"]
+        Linter["Статичний лінтер (ARCH-001 - ARCH-006)"]
+    end
+
+    subgraph L3["Рівень 3 - Фронтенд компілятора"]
+        Lexer["Посимвольний сканер (Lexer)"]
+        Parser["Парсер LL(1) рекурсивного спуску"]
+        Semantic["Двопрохідний семантичний аналізатор"]
+    end
+
+    subgraph L2["Рівень 2 - Офлайн-каталог хмарних сервісів"]
+        Catalog["Завантажувач і валідатор каталогу<br/>(29 сервісів AWS/Azure/GCP · 6 мереж)"]
+    end
+
+    subgraph L1["Рівень 1 - Базові незмінні примітиви (Python Stdlib)"]
+        Primitives["Токени · Незмінні вузли AST · Єдина ієрархія винятків"]
+    end
+
+    React -->|"HTTP /api/*"| FastAPI
+    FastAPI --> Pipeline
+    FastAPI --> Graph
+    FastAPI --> Comparator
+    FastAPI --> Exporters
+    CLI --> Pipeline
+    CLI --> Graph
+    CLI --> Comparator
+    CLI --> Exporters
+
+    Pipeline --> Lexer
+    Pipeline --> Parser
+    Pipeline --> Semantic
+    Pipeline --> Engine
+    Pipeline --> Cost
+    Pipeline --> Linter
+
+    Engine --> Catalog
+    Cost --> Catalog
+    Linter --> Catalog
+    Semantic --> Catalog
+
+    Lexer --> Primitives
+    Parser --> Primitives
+    Semantic --> Primitives
+    Catalog --> Primitives
+```
+
+### 1.2 Топологія контейнеризації та середовища виконання
+
+Повнофункціональна студія розгортається однією командою `docker compose up --build` у двох контейнерах із контролем стану (`healthcheck`):
+
+```mermaid
+flowchart LR
+    Browser["Браузер користувача<br/>http://localhost:3000"]
+
+    subgraph Docker["Мережа Docker Compose"]
+        subgraph Web["Контейнер frontend (nginx:1.27-alpine · порт 3000)"]
+            SPA["Статична збірка React SPA<br/>(Багатоетапна збірка Node 20 -> Nginx)"]
+            Proxy["Зворотний проксі Nginx<br/>/api/* -> backend:8000/api/*"]
+        end
+
+        subgraph API["Контейнер backend (python:3.12-slim · порт 8000)"]
+            Uvicorn["ASGI-сервер Uvicorn<br/>(Непривілейований appuser · stdlib healthcheck)"]
+            Threadpool["Синхронний пул потоків<br/>(Ізольований конвеєр на кожен запит)"]
+            SharedCat["Незмінний CloudCatalog<br/>(Завантажується один раз при старті)"]
+        end
+    end
+
+    Browser -->|"GET / (UI-ресурси)"| SPA
+    Browser -->|"POST /api/analyze, /compare, /export"| Proxy
+    Proxy --> Uvicorn
+    Uvicorn --> Threadpool
+    Threadpool --> SharedCat
+```
+
+- Контейнер `frontend` запускається лише після переходу `backend` у стан `service_healthy`.
+- Зворотний проксі Nginx на порту `3000` забезпечує роботу клієнта за відносними шляхами `/api/*` без проблем CORS.
+- Контейнери запускають **лише вебстудію ArchSim**, а не хмарні ресурси, описані в `.slaf`-моделях.
+
+## 2. Мова `.slaf`: конструкції та конвеєр компіляції
+
+### 2.1 Конвеєр обробки специфікації
+
+```mermaid
+flowchart LR
+    Src["Текст .slaf"] --> Lex["1. Лексер<br/>Посимвольний сканер"]
+    Lex -->|"Потік токенів"| Parse["2. Парсер<br/>LL(1) рекурсивний спуск"]
+    Parse -->|"Незмінне AST"| Sem["3. Семантичний аналізатор<br/>Таблиця символів + Каталог"]
+    Sem -->|"Валідоване AST"| Sim["4. Доменні рушії<br/>Затримка · Доступність · Вартість"]
+    Sem -->|"Валідоване AST"| Lint["5. Статичний лінтер<br/>ARCH-001 - ARCH-006"]
+    Sim --> Bundle["AnalysisBundle"]
+    Lint --> Bundle
+    Bundle --> Out["6. Споживачі<br/>CLI · Граф JSON · Компаратор · Експортери"]
+```
+
+### 2.2 Підтримувані конструкції мови `.slaf`
+
+| Категорія | Конструкції та атрибути | Призначення |
+| :--- | :--- | :--- |
+| **Вузли інфраструктури** | `node` (`provider`, `service`, `runtime`, `port`, `storage` у `GB`, `latency` у `ms`, `cost` у `$/month`, `replicas`, `availability` у `%`, `cache_hit`), застарілий `component` (`latency` у `ms`) | Опис хмарних сервісів AWS/Azure/GCP, кастомних SaaS/on-premise вузлів та їхніх параметрів масштабування і надійності. |
+| **Мережеві зв'язки** | `connection A -> B` з атрибутом `network` (профіль із каталогу) або явним `latency` у `ms` | Опис спрямованої топології, мережевої затримки та меж безпеки (VPC, backbone, інтернет, міжрегіональний WAN). |
+| **Заголовки потоку** | `contract SLA max <N>ms`, `contract Budget max <N>$/month`, `contract Availability min <N>%`, `traffic: <N>M/month` | Задання бізнес-обмежень за часом відгуку, місячним бюджетом, мінімальною доступністю та обсягом навантаження. |
+| **Кроки виконання** | `step A -> B`, `cached step A -> B -> C`, `async step A -> B`, `parallel { branch { ... } }` (або одиночний крок як гілка) | Моделювання послідовних викликів, кешування з падінням на джерело, асинхронних черг і конкурентного розгалуження. |
+| **Опції кроку** | Необов'язковий блок `{ timeout: <N>ms retries: <N> payload: <N>KB }` (плюс `cache_hit: <0..1>` виключно для `cached step`) | Задання параметрів таймаутів, повторних спроб, розміру корисного навантаження (для розрахунку egress) та точності кешу. |
+
+### 2.3 Внутрішня робота етапів компілятора
+
+1. **Лексер (`sla_flow/lexer.py`, $O(N)$):**
+   - Виконує посимвольне сканування вхідного рядка, підтримуючи **27 типів токенів** (`TokenType`: 16 ключових слів, 7 символів, 3 типи літералів/імен та `EOF`) і фіксуючи точні 1-базовані координати `(рядок, початковий стовпець)`.
+   - Реалізує пріоритетний 1-символьний перегляд наперед (`_peek`): послідовність `//` завжди розпізнається як коментар до перевірки одиночного `/`, що гарантує відсутність конфліктів із `$/month` та `M/month`.
+   - Автоматично відокремлює числа від одиниць виміру без пробілів (`15ms`, `50GB`, `64KB`, `99.9%`) та відхиляє некоректні числа (`12.3.4`, `15.`).
+   - Працює у режимі **накопичення помилок**: збирає всі невідомі символи й незакриті рядкові літерали в `SLAErrorCollection`, завершуючи потік маркером `EOF`.
+
+2. **Парсер (`sla_flow/parser.py`, $O(M)$):**
+   - Предиктивний LL(1) рекурсивний спуск без відкатів (backtracking).
+   - Формує незмінні вузли AST (`@dataclass(frozen=True, kw_only=True)`), передаючи координати початкового ключового слова кожного оголошення.
+   - Виконує контекстну перевірку імен атрибутів та одиниць виміру безпосередньо всередині блоків (запобігаючи колізіям імен) та жорстко розділяє цілі числа (`latency`, `port`, `replicas`, `storage`, `timeout`, `retries`, `payload`) і десяткові значення `Decimal` (`cost`, `Budget`, `availability`, `cache_hit`, `traffic`).
+   - Реалізує стратегію **Fail-Fast (режим паніки)**, негайно перериваючи побудову дерева при синтаксичній помилці.
+   - Зберігає 100% зворотну сумісність із конструкціями попередніх версій (`component`, властивість `FlowDefNode.contract` та синхронізація полів `steps` і `items`).
+
+3. **Семантичний аналізатор (`sla_flow/semantic.py`, $O(C + N + E + F + S)$):**
+   - Об'єднує `component` і `node` у єдину таблицю символів `self.symbols`, виявляючи дублікати та міжтипові колізії імен.
+   - Валідує посилання на провайдерів, сервіси та мережі проти `CloudCatalog`, формуючи окремі діагностики для невідомого провайдера та невідомого сервісу.
+   - Застосовує **умовний обхід каталогу**: вузли з явним `cost: X$/month` проходять без пошуку в каталозі, що дозволяє моделювати сторонні SaaS і локальне обладнання.
+   - Перевіряє числові межі (`port` у `1..65535`, `replicas >= 1`, `availability` у `(0, 100]`, `cache_hit` у `[0, 1]`, `timeout > 0`, `parallel` $\ge 2$ гілок) та підтримує для `cached step A -> B -> C` як схему cache-aside (`A -> C`), так і read-through (`B -> C`).
+   - Виконує **придушення каскадних помилок**: при відсутності кінцевого вузла у кроці не генерує вторинної помилки про відсутнє з'єднання.
+
+4. **Єдина ієрархія винятків (`sla_flow/exceptions.py`):**
+   - Усі помилки системи походять від єдиного кореня `SLAFlowException`: позиційні помилки (`SLALexicalError`, `SLASyntaxError`, `SLASemanticError`), непозиційні (`SLAExecutionError`, `SLACatalogError`) та контейнер накопичених помилок (`SLAErrorCollection`).
+
+## 3. Офлайн-каталог хмарних сервісів та мережевих профілів
+
+Замість звернень до зовнішніх API білінгу хмарних провайдерів (які вимагають ключів доступу, мають обмеження швидкості й змінюють відповіді) у системі застосовано версіонований офлайн-каталог `sla_flow/data/catalog.json`. Це забезпечує детермінованість обчислень, час аналізу менше мілісекунди та повну автономність тестів і CI-конвеєрів.
+
+### Охоплення каталогу (29 сервісів у 9 категоріях + 6 мереж)
+
+| Провайдер / Розділ | Кількість | Перелік сервісів та категорій |
+| :--- | :---: | :--- |
+| **AWS** | **12** | `api-gateway-http` (gateway), `alb` (load_balancer), `cloudfront-cdn` (cdn), `ec2-t3.small`, `ec2-t3.medium`, `ecs-fargate` (compute), `elasticache-redis-cache.t3.micro` (cache), `rds-postgres-db.t3.micro`, `rds-postgres-db.t3.small` (database), `s3-standard` (storage), `sqs-standard` (queue), `lambda-standard` (serverless). |
+| **Azure** | **10** | `azure-api-management` (gateway), `azure-app-gateway` (load_balancer), `azure-cdn` (cdn), `vm-b1s`, `vm-b2s` (compute), `azure-redis-basic` (cache), `azure-sql-basic` (database), `azure-blob-standard` (storage), `azure-service-bus` (queue), `azure-functions` (serverless). |
+| **GCP** | **7** | `cloud-load-balancer` (load_balancer), `cloud-run` (compute), `cloud-functions` (serverless), `cloud-sql-postgres` (database), `memorystore-redis` (cache), `pubsub-topic` (queue), `cloud-storage` (storage). |
+| **Мережі (`networks`)** | **6** | `vpc-internal` (`1ms`, `$0.00/GB`), `queue-async-handoff` (`4ms`, `$0.00/GB`), `aws-backbone` (`5ms`, `$0.01/GB`), `cdn-edge` (`12ms`, `$0.085/GB`), `public-to-vpc` (`25ms`, `$0.09/GB`), `cross-region` (`75ms`, `$0.02/GB`). |
+
+### Гарантії цілісності при завантаженні (`sla_flow/catalog.py`)
+- Зчитування JSON виконується з `parse_float=Decimal`, а при передачі Python-словників через `from_dict()` числа `float` перетворюються через `Decimal(str(val))` для виключення двійкового дрейфу.
+- У валідаторах стоїть явний захист від типу `bool` (оскільки в Python `isinstance(True, int) == True`), перевірка скінченності (`NaN`/`Infinity`), перевірка `base_latency_p95 >= base_latency_p50`, `0 < availability_pct <= 100` та відхилення явного `null` у JSON.
+- Усі пошукові операції (`has_provider`, `get_service`, `get_network`) виконуються за час $O(1)$.
+
+## 4. Математичні моделі симуляції
+
+Усі симуляції працюють поверх незмінного AST без його модифікації, переіндексовуючи вузли й зв'язки у хеш-таблиці для доступу за $O(1)$.
+
+### 4.1 Модель продуктивності (`p50` та `p95` затримка)
+
+Кожен потік обчислюється одночасно для обох перцентилів (`p50` - типовий час відгуку, `p95` - консервативний хвостовий час для перевірки SLA):
+
+- **Послідовний синхронний ланцюжок:**
+  Початковий вузол $C_{\text{initial}}$ додається один раз (виключаючи подвійний підрахунок оркестратора у hub-and-spoke викликах), далі накопичуються мережеві переходи й цільові вузли:
+  $$\text{Total Latency}_q = C_{\text{initial}, q} + \sum_{i=1}^{n} \left( \text{Net}_i + C_{\text{target}_i, q} \right), \quad q \in \{p50, p95\}$$
+- **Паралельне розгалуження (`parallel`):**
+  $$\Delta L_{\text{parallel}} = \max(\text{Branch}_1, \text{Branch}_2, \dots, \text{Branch}_k)$$
+  **Ізоляція вузького місця на критичному шляху:** у трасу для пошуку `bottleneck` потрапляють лише елементи критичної гілки (тієї, що задала максимум). Повільний сервіс у коротшій паралельній гілці ніколи не перехоплює статус вузького місця, тоді як усі гілки позначаються активними для анімації на графі.
+- **Кешування (`cached step A -> B -> C`):**
+  Для коефіцієнта влучань $h \in [0, 1]$ обчислюється очікувана ефективна затримка та найгірший сценарій "холодного кешу" ($h = 0$):
+  $$L_{\text{eff}} = L_{\text{hit}} + \text{round}\big((1 - h) \times L_{\text{origin}}\big), \qquad L_{\text{cold}} = L_{\text{hit}} + L_{\text{origin}}$$
+  Для збереження точного паритету суми траси зважена затримка джерела визначається як залишок $\Delta_{\text{miss}} - \text{net\_weighted}$, гарантуючи точну рівність $\sum t_i = \text{total\_latency}$.
+- **Асинхронний перехід (`async step`):**
+  Додає **$0\text{ мс}$** до синхронного SLA та окремо накопичує затримку фонової обробки у `async_lag_ms`. Навіть для повністю асинхронного потоку початковий вузол $C_{\text{initial}}$ завжди присутній у трасі, що гарантує коректність пошуку максимуму.
+
+### 4.2 Модель композитної доступності та бюджету простою
+
+- **Ефективна доступність вузла з реплікацією** ($a_n = \text{availability\_pct}/100$, кількість реплік $r \ge 1$):
+  $$A_n = 1 - (1 - a_n)^r$$
+- **Композитна доступність потоку** (послідовний добуток по дедуплікованій множині синхронних залежностей без фонових асинхронних воркерів):
+  $$A_{\text{flow}} = \prod_{n \in \text{SyncNodes}} A_n, \qquad \text{Простій (хв/міс)} = (1 - A_{\text{flow}}) \times 43{,}200$$
+  *(За стандартний 30-денний місяць у $43{,}200$ хвилин; округлення `ROUND_HALF_UP`: доступність до `0.0001%`, простій до `0.01 хв`.)*
+
+### 4.3 FinOps-модель місячної вартості (`Decimal`, `ROUND_HALF_UP` до `$0.01`)
+
+Розрахунок виконується однопрохідно по всій заявленій інфраструктурі архітектури (включно з фоновими сховищами). Кожна позиція BOM квантується до `$0.01`, завдяки чому сума окремих рядків таблиці BOM завжди точно збігається із загальним підсумком `total_monthly_cost`:
+
+1. **Базова інфраструктура та сховище:** $r_n \times (\text{BaseCost}_n + \text{StorageGB}_n \times \text{CostPerGB}_n)$ або $r_n \times \text{ExplicitCost}_n$.
+2. **Плата за запити:** $\sum_{\text{flows}} \text{TrafficMillions} \times \text{Scale} \times \text{CostPerMillionRequests}_n$ (для джерела за кешем $\text{Scale} = 1 - h$).
+3. **Плата за вихідний трафік (SI-одиниці хмарного білінгу, $1\text{ ГБ} = 1{,}000{,}000\text{ КБ}$):**
+   $$\text{Обсяг (ГБ)} = \text{PayloadKB} \times \text{TrafficMillions} \times \text{Scale}, \qquad \text{Egress} = \text{Обсяг (ГБ)} \times \text{EgressCostPerGB}$$
+
+### 4.4 Детальний розбір еталонної мультихмарної архітектури (`examples/multicloud-v3.slaf`)
+
+```mermaid
+flowchart LR
+    APIGateway["APIGateway (AWS)<br/>api-gateway-http :443<br/>$24.40/міс"]
+    OrderAPI["OrderAPI x2 (AWS)<br/>ec2-t3.small :8080<br/>$30.48/міс"]
+    RedisCache["RedisCache x2 (AWS)<br/>elasticache-redis :6379<br/>$24.82/міс"]
+    AzureSQL["AzureSQL x2 (Azure)<br/>azure-sql-basic :1433 · 40GB<br/>$19.58/міс"]
+    EventQueue["EventQueue (AWS)<br/>sqs-standard<br/>$4.00/міс"]
+    AsyncWorker["AsyncWorker (AWS)<br/>lambda-standard<br/>$2.00/міс"]
+    ArchiveBucket["ArchiveBucket (GCP)<br/>cloud-storage · 100GB<br/>$2.00/міс"]
+
+    APIGateway -->|"25ms · public-to-vpc (16KB)"| OrderAPI
+    OrderAPI -->|"1ms · vpc-internal (кеш 85%)"| RedisCache
+    OrderAPI -->|"5ms · aws-backbone (15% промах)"| AzureSQL
+    OrderAPI -->|"4ms · queue-async-handoff"| EventQueue
+    EventQueue -.->|"4ms · async (+124ms lag)"| AsyncWorker
+    OrderAPI -->|"5ms · aws-backbone"| ArchiveBucket
+```
+
+- **Затримка `p95`:** вхід `APIGateway` (`30 мс`) + `public-to-vpc` (`25 мс`) + `OrderAPI` (`20 мс`) = `75 мс`; далі паралельний блок `max(Гілка 1 кеш: 7 + round(0.15 * 55) = 15 мс; Гілка 2 черга: 4 + 15 = 19 мс)` = `19 мс`. Разом: **`94 мс`** (`<= 120 мс` SLA - **PASS**). Для `p50`: **`57 мс`**.
+- **Холодний кеш (`h = 0`):** `75 + max(62, 19) = 137 мс` (при `p95`); асинхронна обробка воркером у фоні: **`124 мс`** (`async_lag_ms`).
+- **Доступність:** добуток 5 унікальних синхронних вузлів (`APIGateway` `99.95%`, `OrderAPI x2` `99.9975%`, `RedisCache x2` `99.9999%`, `AzureSQL x2` `99.999999%`, `EventQueue` `99.9%`) дає **`99.8475%`** (`65.90 хв/міс` розрахункового простою, `>= 99.8%` - **PASS**).
+- **FinOps-бюджет (при `10M/month`):** обчислення та сховище `$76.76` + плата за запити `$16.00` (`$10.00` Gateway + `$4.00` SQS + `$2.00` Lambda) + вихідний трафік `$14.52` (`$14.40` `16KB*10M*$0.09` + `$0.12` `8KB*10M*0.15*$0.01`) = **`$107.28/міс`** (`<= $150/міс` - **PASS**).
+- **Статичний аудит:** **0 критичних** та **0 попереджувальних** зауважень (`--strict` завершується з кодом `0`).
+
+## 5. Автоматизований статичний DevOps-лінтер
+
+Модуль `sla_flow/linter.py` виконує шість детермінованих аудит-перевірок із чіткими координатами, повідомленням про ризик та рекомендацією виправлення. Знахідки сортуються за пріоритетом (`CRITICAL` -> `WARNING` -> `INFO`), кодом правила та позицією в тексті.
+
+| Код | Рівень | Умова виявлення | Захист від хибних спрацювань |
+| :--- | :---: | :--- | :--- |
+| **`ARCH-001`** | `WARNING` | Платний вузол (`total_cost > $0`) без жодного з'єднання і без участі в кроках | Не спрацьовує на безкоштовні ресурси `$0.00` і підключені сховища. |
+| **`ARCH-002`** | `CRITICAL` | Синхронний вузол з `replicas: 1` у категоріях `compute`, `database`, `cache`, `load_balancer` або кастомний вузол | Виключає керовані хмарні сервіси (`gateway`, `serverless`, `storage`, `cdn`, `queue`), асинхронні воркери та v1-блоки `component`. |
+| **`ARCH-003`** | `CRITICAL` | Чутливі порти (`5432`, `3306`, `1433`, `6379`, `27017`, `80`) відкриті через `public-to-vpc` або `cross-region` | Приватні мережі `vpc-internal` та `aws-backbone` вважаються захищеними. |
+| **`ARCH-004`** | `WARNING` | `timeout_ms < (1 + retries) * p95` (для кеш-кроку береться cold-miss `p95`) або `timeout` вищого кроку $\le$ нижчого | Попарна інверсія перевіряється строго за умови `upstream.target == downstream.source` (виключено хибні спрацювання на незалежних викликах одного шлюзу). |
+| **`ARCH-005`** | `WARNING` | $\ge 2$ синхронні міжрегіональні переходи `cross-region` в одному потоці | Обходить гілки `parallel` через `_iter_simple_steps()`; ігнорує `async step`. |
+| **`ARCH-006`** | `WARNING` | Потік із навантаженням `>= 10M/month` виконує прямий некешований `StepNode` до вузла БД | Перевіряє також гілки `parallel`; знімається заміною на `cached step`. |
+
+## 6. Компаратор сценаріїв та п'ять DevOps-експортерів
+
+### 6.1 Компаратор сценаріїв (`sla_flow/comparator.py`)
+Приймає два оцінені пакети `AnalysisBundle` (базовий і кандидатний) та формує незмінний `ComparisonReport`:
+- Для кожного вузла BOM та кожного потоку визначається статус: `ADDED`, `REMOVED`, `MODIFIED` або `UNCHANGED` (потік позначається `UNCHANGED` лише за повної рівності всіх метрик, статусу відповідності та повного об'єкта вузького місця включно із його затримкою).
+- Обчислюються точні різниці $\Delta = \text{Кандидат} - \text{База}$ для `total_monthly_cost`, `p50`, `p95`, `cold_miss`, `availability_pct`, `downtime_minutes`, `critical_findings` і `warning_findings`.
+- Фіксуються `bottleneck_shifted` (зміна імені або типу вузького місця), `compliance_improved`, `compliance_regressed` та інтегральний прапор `is_regression` (погіршення відповідності контрактам або зростання кількості критичних зауважень лінтера).
+
+### 6.2 П'ять DevOps-експортерів (`sla_flow/exporters.py`)
+Реалізовано через таблицю диспетчеризації без сторонніх бібліотек шаблонізації або YAML-парсерів:
+
+| Формат | Файл | Технічні особливості генерації |
+| :--- | :--- | :--- |
+| **`adr`** | `architecture-decision-record.md` | Markdown-документ із вбудованою діаграмою Mermaid `flowchart LR` (підписи у подвійних лапках, пунктирні стрілки `-.->` для `async`, стиль `classDef bottleneck`), таблицею потоків, BOM та розділом аудиту. |
+| **`compose`** | `docker-compose.generated.yml` | Стартовий Compose v2 із підбором базових образів за `runtime`/`service`, портами, `deploy.replicas`, автоматичним `depends_on` із фільтрацією самопосилань та коректним порожнім виводом `services: {}`. |
+| **`prometheus`** | `prometheus-rules.yml` | Правила алертингу PromQL на `80%` (warning) та `100%` (critical) контракту SLA й алерт вичерпання бюджету доступності. Пороги в секундах і частках обчислюються строго в `Decimal` із нормалізацією без наукової нотації (`0.12`, `0.15`, `0.001`). |
+| **`terraform`** | `main.tf` | Каркас HCL-ресурсів для всіх 29 сервісів AWS/Azure/GCP, динамічні блоки `provider` лише для задіяних хмар, санітизація імен у `snake_case`, коментарі для кастомних вузлів та обов'язковий заголовок-застереження про відсутність VPC/IAM/секретів. |
+| **`k8s`** | `k8s-manifests.yml` | Багатодокументні маніфести `Deployment` + `Service (ClusterIP)` з RFC-1123 санітизацією імен (до 63 символів), перенесенням `replicas` та `containerPort`, і обов'язковим застереженням про відсутність TLS/NetworkPolicies/Secrets. |
+
+## 7. CLI, HTTP API, двонаправлена вебстудія та CI/CD Gate
+
+### 7.1 Команди CLI та контракт кодів завершення (`sla_flow/cli.py`)
+Підтримуються три підкоманди (`analyze`, `compare`, `export`) із розділенням потоків (результати та артефакти у `stdout`, діагностика з префіксами етапів у `stderr`, для `compare` додатково `[BASELINE]` / `[CANDIDATE]`):
+- **`0` (`PASS`):** компіляція успішна, усі контракти виконано, регресій немає (і відсутні `CRITICAL`-знахідки за `--strict`).
+- **`1` (`SLA_VIOLATION`):** архітектура синтаксично й семантично валідна, але порушено хоча б один контракт SLA/Budget/Availability або виявлено регресію у `compare`.
+- **`2` (`ERROR`):** лексична, синтаксична, семантична, каталогова, файлова помилка, некоректні аргументи або спрацювання `--strict` на `CRITICAL`-знахідці.
+
+### 7.2 FastAPI REST-сервіс (`api/schemas.py`, `api/main.py`)
+
+| Метод і шлях | Призначення та технічна реалізація |
+| :--- | :--- |
+| `GET /api/health` | Перевірка життєздатності сервісу (`200 OK`, версія API). |
+| `GET /api/catalog` | Видача повного мультихмарного каталогу з валідацією Pydantic v2. |
+| `POST /api/analyze` | Синхронна функція (виконується у threadpool без блокування event loop) з окремим екземпляром `SLAFlowPipeline` на запит; повертає `200` (результати + граф + аудит) або `422` (`diagnostics[]`). |
+| `POST /api/compare` | Оцінка базової та кандидатної моделей, повертає `200` (`CompareResponse`) або `422` із префіксом `"Baseline error: ..."` / `"Candidate error: ..."`. |
+| `POST /api/export` | Генерація артефакту у вибраному форматі (`200` `ExportResponse` або `422`). |
+
+### 7.3 Двонаправлена вебстудія та неруйнівний патчер тексту
+
+```mermaid
+flowchart LR
+    Editor["Monaco DSL Editor<br/>(Підсвітка · Автодоповнення · Маркери)"]
+    Patcher["Неруйнівний патчер<br/>slafPatcher.ts<br/>(Збалансовані дужки · Межі токенів)"]
+    API["FastAPI Backend<br/>/api/analyze · /api/compare · /api/export"]
+    Canvas["React Flow + Dagre Canvas<br/>(Drag & Drop · Wiring · PropertyInspector)"]
+    Dash["MetricsDashboard & ComparePanel<br/>(SLA · Budget · Availability · BOM · Audit)"]
+
+    Editor -->|"Дебаунс + AbortController"| API
+    API -->|"Топологія + Метрики + Знахідки"| Canvas
+    API -->|"Метрики + Дифи + Аудит"| Dash
+    Canvas -->|"Drag/Rename/Connect/Delete"| Patcher
+    Patcher -->|"Точкове оновлення тексту<br/>зі збереженням коментарів"| Editor
+```
+
+- **Стійкість редагування:** під час набору тексту з незакритими дужками інтервал автокомпіляції автоматично збільшується (600 мс -> 2200 мс), застарілі запити скасовуються через `AbortController`, а при тимчасовій синтаксичній помилці на полотні зберігається остання валідна діаграма з індикатором *"Last valid model"*.
+- **Неруйнівний патчер (`slafPatcher.ts`):** знаходить межі блоків посимвольним підрахунком глибини `{`/`}` з ігноруванням коментарів та рядків, виконує перейменування за суворими межами токенів (перейменування `API` не змінює `APIGateway`), а при каскадному видаленні вузла очищає вхідні/вихідні з'єднання, кроки й автоматично видаляє потоки, що залишилися без жодного кроку.
+
+### 7.4 CI/CD PR Gate (`.github/workflows/archsim-check.yml`)
+Еталонний workflow GitHub Actions при кожному Pull Request, що змінює `.slaf`-файли або `sla_flow/` / `api/`:
+1. Запускає повний набір тестів `pytest`.
+2. Перевіряє еталонні моделі через `analyze --strict`.
+3. Генерує ADR із Mermaid-діаграмою та публікує його у `$GITHUB_STEP_SUMMARY`.
+4. Для змінених `.slaf`-файлів виконує автоматичний `compare` проти цільової гілки PR.
+
+## 8. Етапи побудови, вирішені інженерні виклики та верифікація
+
+### 8.1 Еволюція системи (22 інженерні фази)
+
+```mermaid
+flowchart LR
+    T1["Рівень 1 (Етапи 1-6)<br/>Ядро компілятора<br/>Токени · Лексер · Парсер LL(1)<br/>Семантика · Лінійна математика · CLI"]
+    T2["Рівень 2 (Етапи 7-14)<br/>Хмарний FinOps і студія<br/>Каталог · DSL v2 · p50/p95<br/>FastAPI · React Flow · Docker Compose"]
+    T3["Рівень 3 (Етапи 15-22)<br/>DevOps-платформа v3<br/>Патчер · GCP · Parallel/Cache/Async<br/>Лінтер · Компаратор · Експортери · CI"]
+
+    T1 --> T2 --> T3
+```
+
+### 8.2 Ключові технічні виклики, вирішені в процесі реалізації
+
+| Виявлена інженерна проблема | Причина та наслідок | Реалізоване вирішення |
+| :--- | :--- | :--- |
+| **Подвійний підрахунок оркестратора (`142ms` замість `127ms`)** | Наївна перевірка розриву кроків повторно додавала затримку `APIGateway` при переході між незалежними викликами. | Зафіксовано формулу $C_{\text{initial}} + \sum(\text{Net}_i + C_{\text{target}_i})$ з одноразовим обліком вхідної точки. |
+| **Двійковий дрейф `Decimal(float)` та `bool`-пастка** | Передача `float` напряму у `Decimal` спотворювала центи; `isinstance(True, int)` пропускав булеві значення як числа. | Обов'язкова конвертація `Decimal(str(val))`, `parse_float=Decimal`, явне відхилення `bool` та нескінченних значень. |
+| **Потокобезпека конкурентних HTTP-запитів** | Спільний екземпляр `SLAFlowPipeline` з мутабельним станом сканера спричиняв би стан гонитви між потоками. | Незмінний `CloudCatalog` завантажується один раз; кожен синхронний запит створює власний легковаговий конвеєр. |
+| **Хибні спрацювання `ARCH-004` на hub-and-spoke** | Порівняння таймаутів сусідніх незалежних викликів одного шлюзу помилково трактувалося як інверсія. | Обмеження попарної перевірки виключно вкладеними ланцюжками `upstream.target == downstream.source`. |
+| **Перемонтування полотна та обрізання на старті в React Flow** | Створення `nodeTypes` всередині рендеру скидало стан полотна; `fitView` до виміру вузлів залишав полотно поза кадром. | Винесення `nodeTypes` на рівень модуля, синхронізація `fitView` через `useNodesInitialized()`, збільшення `ranksep` до 165px. |
+| **Забруднення контексту Docker у WSL** | Без окремого `frontend/.dockerignore` у контекст збірки копіювалися локальні `node_modules`. | Створено окремі `.dockerignore` для кореня та `frontend/`, багатоетапна Alpine-збірка (образ фронтенду ~50 МБ). |
+
+### 8.3 Автоматизована верифікація та еталонні результати
+
+| Рівень перевірки | Інструменти та модулі | Охоплення |
+| :--- | :--- | :--- |
+| **Модульні тести ядра** | `pytest` (**13 файлів**: токени, винятки, AST, каталог, лексер, парсер, семантика, вартість, рушій, лінтер, компаратор, експортери, граф) | Усі 27 токенів, 29 сервісів, 6 мереж, точні формули, 6 правил лінтера, 5 експортерів і крайові випадки. |
+| **Інтеграційні тести CLI та API** | `pytest` + `capsys` + `TestClient` (`test_cli.py`, `test_api.py`) | Усі підкоманди, коди `0`/`1`/`2`, `--strict`, `--json`, `-o`, HTTP `200`/`422`, CORS. |
+| **Наскрізні Live TCP E2E-тести** | `pytest` + `subprocess` + `httpx` (`test_e2e_fullstack.py`) | Живий процес Uvicorn на ефемерному порту, перевірка всіх 5 ендпоінтів по TCP та артефактів Docker/CI (**233 пройдених Python-тести** у 16 файлах). |
+| **Фронтенд, патчер і Docker Smoke** | `tsc -b` (strict), Vite build, `vitest` (**11 тестів** `slafPatcher.test.ts`), 7-кроковий `scripts/verify_docker.sh` | Типобезпека TypeScript, неруйнівне редагування коду, зворотний проксі Nginx на порту `3000`. |
+
+| Еталонна архітектура | Затримка (`p50` / `p95` / Cold-Miss) | Доступність (простій/міс) | Місячна вартість | Критичні знахідки |
+| :--- | :---: | :---: | :---: | :---: |
+| `examples/checkout.slaf` (v1) | `127 мс` / `127 мс` / `127 мс` | `99.6006%` (`172.54 хв`) | `$0.00` | `0` |
+| `examples/ecommerce-cloud.slaf` (v2) | `64 мс` / `128 мс` / `128 мс` | `98.8540%` (`495.05 хв`) | `$51.08` | `3` (`ARCH-002`) |
+| `examples/multicloud-v3.slaf` (v3) | `57 мс` / `94 мс` / `137 мс` (`+124 мс` async) | `99.8475%` (`65.90 хв`) | `$107.28` (`$16.00` req, `$14.52` egress) | `0` |
 
 ---
 
-## Core Capabilities
+## 9. Технічні межі статичної моделі
 
-- **Hand-Written Compiler Front-End (`sla_flow/`):** Zero third-party runtime dependencies. Character-by-character lexer, LL(1) recursive-descent parser, immutable AST, and catalog-aware semantic analyzer.
-- **Dual-Simulation Engine:**
-  - **Performance Model:** Computes $C_{\text{initial}} + \sum (\text{Net}_i + C_{\text{target}_i})$ at both `p50` (median) and `p95` (tail) percentiles with node/edge bottleneck attribution.
-  - **FinOps Cost Model:** Computes architecture-wide monthly compute, storage, and custom SaaS/on-premise costs using exact `Decimal` cent arithmetic and generates a Bill of Materials (BOM).
-- **CLI, REST API & Visual Studio:**
-  - Standalone Python CLI (`python -m sla_flow analyze ...`) with exit codes `0` (pass), `1` (SLA or Budget violation), `2` (error).
-  - FastAPI backend (`api/`) serving `/api/analyze`, `/api/catalog`, and `/api/health`.
-  - Interactive web studio (`frontend/`) built with React 18, TypeScript, Monaco Editor, React Flow, and Dagre auto-layout.
+Для коректного використання результатів зафіксовано архітектурні межі системи:
 
----
-
-## Quickstart (Docker Compose)
-
-Launch both the FastAPI backend and React visual studio with one command:
-
-```bash
-docker compose up --build
-```
-
-- **ArchSim Visual Studio:** `http://localhost:3000`
-- **FastAPI OpenAPI Docs:** `http://localhost:8000/docs`
-
-To run the automated live container smoke check:
-
-```bash
-./scripts/verify_docker.sh
-```
-
----
-
-## Standalone CLI Usage (Zero Runtime Dependencies)
-
-```bash
-# Analyze v2 cloud architecture (default p95 percentile)
-python3 -m sla_flow analyze examples/ecommerce-cloud.slaf
-
-# Evaluate at median (p50) latency
-python3 -m sla_flow analyze examples/ecommerce-cloud.slaf --percentile p50
-
-# Emit machine-readable JSON (latency, BOM, and React Flow graph)
-python3 -m sla_flow analyze examples/ecommerce-cloud.slaf --json
-
-# Analyze legacy v1 architecture
-python3 -m sla_flow analyze examples/checkout.slaf --flow CheckoutProcess
-```
-
-### Exit Code Contract
-| Code | Meaning |
-| :---: | :--- |
-| `0` | Architecture compiled cleanly and all evaluated SLA & Budget contracts passed |
-| `1` | Architecture compiled cleanly, but one or more SLA or Budget contracts were violated |
-| `2` | Lexical, syntax, semantic, catalog, execution, file I/O, or CLI argument error |
-
----
-
-## Local Development & Testing
-
-### Backend & Full Test Suite
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install pytest -r requirements-api.txt
-
-# Run complete unit, integration, CLI, API, and live HTTP E2E test suite
-pytest
-
-# Run FastAPI development server
-uvicorn api.main:app --reload --port 8000
-```
-
-### Frontend Development Server
-```bash
-cd frontend
-npm install
-npm run dev      # http://localhost:5173 (proxies /api -> http://localhost:8000)
-npm run build    # Runs tsc --noEmit && vite build
-```
-
----
-
-## Documentation
-
-- `docs/architecture.md` — System architecture, EBNF grammar, mathematical model, and error hierarchy.
-- `docs/implementation_details.md` — Module-by-module class, function, and algorithm reference.
-- `docs/new_concept.md` — ArchSim (SLA-Flow v2) FinOps, dual-contract, and studio specification.
-- `docs/next_roadmap.md` — Engineering roadmap across Phases 7–14.
+- **Статичне планування, а не нагрузочне тестування:** розрахункові метрики `p50`/`p95` відображають теоретичний бюджет затримки за заданих припущень і не моделюють черги M/M/1, насичення CPU, паузи збирача сміття чи стохастичний джиттер мережі.
+- **Еталонні офлайн-тарифи:** `catalog.json` містить стандартизовані on-demand ціни провайдерів без урахування індивідуальних знижок або зарезервованих інстансів (для індивідуальних тарифів передбачено атрибут `cost: X$/month`).
+- **Стартовий статус IaC-експортів:** згенеровані Terraform і Kubernetes файли є структурними каркасами, що потребують ручного налаштування мережевої інфраструктури, IAM, TLS і секретів перед промисловим використанням.

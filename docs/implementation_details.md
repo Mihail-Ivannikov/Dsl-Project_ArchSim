@@ -1,253 +1,168 @@
-# SLA-Flow — Detailed Module and Algorithm Implementation Reference
+# ArchSim (SLA-Flow v3) — Detailed Module & Algorithm Reference
 
-This document provides a file-by-file technical reference of all classes, data structures, functions, and algorithms implemented in **SLA-Flow**.
+This document provides a module-by-module reference of the classes, data structures, functions, and algorithms implemented across the Python core (`sla_flow/`), FastAPI service (`api/`), React visual studio (`frontend/src/`), CI/CD workflow, and automated test suite.
 
 ---
 
 ## 1. `sla_flow/tokens.py`
 
-Defines the lexical vocabulary and immutable token representation emitted by the lexer and consumed by the parser.
-
-### `TokenType(Enum)`
-Enumerates every token category in the language using `enum.auto()`:
-- **Keywords:** `COMPONENT`, `CONNECTION`, `FLOW`, `CONTRACT`, `STEP`, `SLA`, `MAX`
-- **Symbols:** `LBRACE` (`{`), `RBRACE` (`}`), `ARROW` (`->`), `COLON` (`:`)
-- **Literals / Names:** `IDENTIFIER`, `NUMBER`
-- **Sentinel:** `EOF`
-
-### `Token` (`@dataclass(frozen=True)`)
-Immutable value object representing a single scanned lexeme:
-- `type_: TokenType` — Token classification.
-- `lexeme: str` — Exact substring captured from source text.
-- `line: int` — 1-based line number where the token begins.
-- `column: int` — 1-based column number where the token begins.
+- **`TokenType(Enum)`:** Defines 27 token types covering keywords (`COMPONENT`, `NODE`, `CONNECTION`, `FLOW`, `CONTRACT`, `STEP`, `PARALLEL`, `BRANCH`, `ASYNC`, `CACHED`, `SLA`, `BUDGET`, `AVAILABILITY`, `MAX`, `MIN`, `MONTH`), symbols (`LBRACE`, `RBRACE`, `ARROW`, `COLON`, `DOLLAR`, `SLASH`, `PERCENT`), literals (`IDENTIFIER`, `NUMBER`, `STRING`), and sentinel `EOF`.
+- **`Token` (`@dataclass(frozen=True)`):** Immutable lexical unit storing `type_`, `lexeme`, `line`, and `column`.
 
 ---
 
 ## 2. `sla_flow/exceptions.py`
 
-Implements the unified domain exception hierarchy. All exception constructors invoke `super().__init__(...)` so `BaseException.args` is properly populated for logging and traceback tooling.
-
-### Classes and Methods
-
-- **`SLAFlowException(Exception)`**: Top-level abstract base exception for all SLA-Flow errors.
-- **`SLAFlowError(SLAFlowException)`**: Base class for source-located errors.
-  - `__init__(self, message: str, line: int, column: int) -> None`: Stores `message`, `line`, `column`, and initializes `super().__init__` with `"Line {line}, column {column}: {message}"`.
-  - `__str__(self) -> str`: Returns `"Line {self.line}, column {self.column}: {self.message}"`.
-- **`SLALexicalError(SLAFlowError)`**: Raised or accumulated on unrecognized characters during tokenization.
-- **`SLASyntaxError(SLAFlowError)`**: Raised immediately by the parser on grammatical violations.
-- **`SLASemanticError(SLAFlowError)`**: Accumulated by the semantic analyzer on duplicate declarations, invalid numeric domains, or unresolved references.
-- **`SLAExecutionError(SLAFlowException)`**: Runtime error without source coordinates (e.g., querying an unknown flow name).
-  - `__init__(self, message: str) -> None`: Stores `message` and passes it to `super().__init__(message)`.
-  - `__str__(self) -> str`: Returns `self.message`.
-- **`SLAErrorCollection(SLAFlowException)`**: Wrapper for raising multiple accumulated `SLAFlowError` objects simultaneously.
-  - `__init__(self, errors: list[SLAFlowError]) -> None`: Stores `errors` and initializes `super().__init__` with newline-joined error strings.
-  - `__str__(self) -> str`: Returns `"\n".join(str(err) for err in self.errors)`.
+Unified exception hierarchy inheriting from `SLAFlowException(Exception)` with `super().__init__(...)` called on every constructor to populate `BaseException.args`:
+- **`SLAFlowError(SLAFlowException)`:** Coordinate-bearing error (`message`, `line`, `column`) with subclasses `SLALexicalError`, `SLASyntaxError`, and `SLASemanticError`.
+- **`SLAExecutionError(SLAFlowException)`** & **`SLACatalogError(SLAFlowException)`:** Coordinate-less runtime and catalog errors.
+- **`SLAErrorCollection(SLAFlowException)`:** Wraps `list[SLAFlowError]` for multi-error reporting.
 
 ---
 
 ## 3. `sla_flow/ast_nodes.py`
 
-Defines the immutable Abstract Syntax Tree schema. Every node is decorated with `@dataclass(frozen=True, kw_only=True)`, enforcing immutability and keyword-only instantiation so child classes can safely inherit base coordinate fields without field-ordering conflicts.
-
-### Node Hierarchy
-
-- **`ASTNode`**: Base node carrying `line: int` and `column: int` (captured from the leading keyword of each declaration).
-- **`ComponentDefNode(ASTNode)`**: `name: str`, `latency: int`.
-- **`ConnectionDefNode(ASTNode)`**: `source: str`, `target: str`, `latency: int`.
-- **`StepNode(ASTNode)`**: `source: str`, `target: str`.
-- **`ContractNode(ASTNode)`**: `max_latency: int`.
-- **`FlowDefNode(ASTNode)`**: `name: str`, `contract: ContractNode`, `steps: list[StepNode]`.
-- **`ArchitectureNode(ASTNode)`**: Root node aggregating `components: list[ComponentDefNode]`, `connections: list[ConnectionDefNode]`, and `flows: list[FlowDefNode]`.
+All AST nodes are `@dataclass(frozen=True, kw_only=True)` inheriting `(line, column)` from `ASTNode`:
+- **`ComponentDefNode`:** Legacy v1 component (`name`, `latency`).
+- **`NodeDefNode`:** v2/v3 cloud or custom node (`name`, `provider`, `service`, `runtime`, `port`, `storage_gb`, `latency_override`, `cost_override`, `replicas`, `availability_override`, `cache_hit`).
+- **`ConnectionDefNode`:** Directed link (`source`, `target`, `latency`, `network`).
+- **`StepNode`**, **`AsyncStepNode`**, **`CachedStepNode`:** Executable flow steps supporting `timeout_ms`, `retries`, `payload_kb`, and `cache_hit` (on `CachedStepNode`).
+- **`ParallelBranchNode`** & **`ParallelBlockNode`:** Concurrent fan-out branch containers.
+- **`ContractNode`**, **`BudgetContractNode`**, **`AvailabilityContractNode`:** SLA latency, monthly budget (`Decimal`), and minimum availability (`Decimal`) contracts.
+- **`FlowDefNode`:** Stores `name`, `steps`, `items`, `sla_contract`, `budget_contract`, `availability_contract`, and `traffic_millions`. Its custom keyword-only `__init__` synchronizes `steps`/`items` and supports the legacy `contract=` constructor alias and `@property def contract` while preserving frozen immutability.
+- **`ArchitectureNode`:** Root container holding `components`, `connections`, `flows`, and `nodes`.
 
 ---
 
-## 4. `sla_flow/lexer.py`
+## 4. `sla_flow/catalog.py` & `sla_flow/data/catalog.json`
 
-Implements character-by-character lexical analysis in $O(N)$ time and $O(M)$ space (where $N$ is character count and $M$ is token count).
-
-### `Lexer`
-
-**Class Constants:**
-- `KEYWORDS: dict[str, TokenType]`: Exact case-sensitive lookup mapping `"component"`, `"connection"`, `"flow"`, `"contract"`, `"step"`, `"SLA"`, and `"max"` to their `TokenType` enum members.
-
-**Instance State:**
-- `source: str`, `pos: int`, `line: int`, `column: int`, `current_char: str | None`, `errors: list[SLALexicalError]`, `tokens: list[Token]`.
-
-**Methods and Algorithms:**
-
-1. **`__init__(self) -> None`**: Initializes empty default scanner state.
-2. **`tokenize(self, source: str) -> list[Token]`**:
-   - **Algorithm:** Resets all internal pointers (`pos=0`, `line=1`, `column=1`, `errors=[]`, `tokens=[]`) for re-entrancy and sets `current_char = source[0]` (or `None` if empty). Loops while `current_char is not None`, dispatching by character class:
-     - `isspace()` → `_skip_whitespace()`
-     - `'/'` with `_peek() == '/'` → `_skip_comment()`
-     - `isalpha()` or `'_'` → `_scan_identifier()`
-     - `isdigit()` → `_scan_number()`
-     - `'{'`, `'}'`, `':'` → emits single-character symbol token and calls `_advance()`
-     - `'-'` with `_peek() == '>'` → emits `TokenType.ARROW` at current column and advances twice
-     - Any other character → appends `SLALexicalError` at `(self.line, self.column)` and advances (error recovery)
-   - Appends terminal `Token(TokenType.EOF, "", self.line, self.column)`.
-   - If `self.errors` is non-empty, raises `SLAErrorCollection(self.errors)`; otherwise returns `self.tokens`.
-3. **`_advance(self) -> None`**:
-   - **Algorithm:** If `current_char == '\n'`, increments `line` and resets `column = 0`. Increments `pos` and `column` by 1, then updates `current_char` to `source[pos]` or `None` at EOF. Because `\r` does not increment `line`, Windows `\r\n` endings advance `line` strictly once on `\n`.
-4. **`_peek(self) -> str | None`**: Returns `source[pos + 1]` if within bounds, else `None`, without mutating scanner state.
-5. **`_skip_whitespace(self) -> None`**: Loops calling `_advance()` while `current_char` is non-null whitespace.
-6. **`_skip_comment(self) -> None`**: Loops calling `_advance()` while `current_char is not None` and `current_char != '\n'`, safely terminating on comments at EOF without trailing newlines.
-7. **`_scan_identifier(self) -> None`**:
-   - **Algorithm:** Captures `start_column = self.column` before consumption. Collects characters while `current_char` is alphanumeric or `'_'`. Joins characters into `lexeme`, resolves `token_type = self.KEYWORDS.get(lexeme, TokenType.IDENTIFIER)`, and appends the `Token` with `start_column`.
-8. **`_scan_number(self) -> None`**:
-   - **Algorithm:** Captures `start_column = self.column`. Collects consecutive digits via `isdigit()`. Stops immediately at non-digits (so `15ms` terminates at `'m'`, leaving `'m'` for `_scan_identifier`), emitting `TokenType.NUMBER`.
+- **`ServiceProfile` & `NetworkProfile` (`@dataclass(frozen=True)`):** Store exact `Decimal` monetary rates (`monthly_base_cost`, `storage_cost_per_gb`, `cost_per_million_requests`, `egress_cost_per_gb`), integer latencies (`base_latency_p50`, `base_latency_p95`, `latency_ms`), and `availability_pct`.
+- **`CloudCatalog`:**
+  - `default()` resolves `sla_flow/data/catalog.json` relative to `__file__` (29 services: 12 AWS, 10 Azure, 7 GCP; 6 network profiles).
+  - `from_file()` decodes UTF-8 JSON with `json.loads(..., parse_float=Decimal)`.
+  - `from_dict()` validates schema keys, converts Python floats via `Decimal(str(value))` to prevent IEEE 754 drift, explicitly rejects `bool` and non-finite values, enforces `base_latency_p95 >= base_latency_p50` and `0 < availability_pct <= 100`, and defaults omitted v3 keys only when absent from the raw dict (rejecting explicit `null`).
+  - `has_provider()`, `get_service()`, and `get_network()` run in $O(1)$ time; `to_dict()` exports an isolated JSON-serializable deep copy.
 
 ---
 
-## 5. `sla_flow/parser.py`
+## 5. `sla_flow/lexer.py`
 
-Implements a hand-written LL(1) recursive-descent parser operating in $O(N)$ time (single token pass, zero backtracking) and $O(D + T)$ space (bounded recursion depth $D \le 4$, $T$ created AST nodes).
-
-### `Parser`
-
-**Instance State:**
-- `tokens: list[Token]`, `pos: int`, `current_token: Token | None`.
-
-**Methods and Algorithms:**
-
-1. **`__init__(self) -> None`**: Initializes empty parser state.
-2. **`parse(self, tokens: list[Token]) -> ArchitectureNode`**:
-   - **Algorithm:** Returns an empty `ArchitectureNode(line=1, column=1, ...)` if `tokens` is empty. Resets `tokens`, `pos=0`, and `current_token = tokens[0]`. Records `root_line` and `root_column`. Loops while `current_token.type_ != TokenType.EOF`, inspecting `current_token.type_` without consuming it and dispatching to `_parse_component()`, `_parse_connection()`, or `_parse_flow()`. Any unexpected top-level token raises `SLASyntaxError` immediately. Returns the constructed `ArchitectureNode`.
-3. **`_advance(self) -> None`**: Increments `pos` and updates `current_token` to `tokens[pos]` or `None`.
-4. **`_consume(self, expected_type: TokenType, expected_lexeme: str | None = None, error_message: str | None = None) -> Token`**:
-   - **Algorithm:** Guards against `current_token is None`. Verifies `token.type_ == expected_type` and (if specified) `token.lexeme == expected_lexeme`. On mismatch, immediately raises `SLASyntaxError` with `token.line` and `token.column`. Otherwise advances the cursor and returns the consumed token.
-5. **`_parse_component(self) -> ComponentDefNode`**:
-   - **Algorithm:** Consumes `COMPONENT` (capturing start coordinates), `IDENTIFIER` (name), `LBRACE`, `IDENTIFIER("latency")`, `COLON`, `NUMBER` (cast via `int()`), `IDENTIFIER("ms")`, and `RBRACE`. Returns `ComponentDefNode`.
-6. **`_parse_connection(self) -> ConnectionDefNode`**:
-   - **Algorithm:** Consumes `CONNECTION` (start coordinates), `IDENTIFIER` (source), `ARROW`, `IDENTIFIER` (target), `LBRACE`, `IDENTIFIER("latency")`, `COLON`, `NUMBER` (cast via `int()`), `IDENTIFIER("ms")`, and `RBRACE`. Returns `ConnectionDefNode`.
-7. **`_parse_flow(self) -> FlowDefNode`**:
-   - **Algorithm:** Consumes `FLOW` (start coordinates), `IDENTIFIER` (name), and `LBRACE`. Calls `_parse_contract()`. Loops calling `_parse_step()` while `current_token.type_ == TokenType.STEP`. If `steps` is empty, raises `SLASyntaxError` using defensive fallback coordinates (`current_token` if available, else `start_token`). Consumes `RBRACE` and returns `FlowDefNode`.
-8. **`_parse_contract(self) -> ContractNode`**:
-   - **Algorithm:** Consumes `CONTRACT` (start coordinates), `SLA`, `MAX`, `NUMBER` (cast via `int()`), and `IDENTIFIER("ms")`. Returns `ContractNode`.
-9. **`_parse_step(self) -> StepNode`**:
-   - **Algorithm:** Consumes `STEP` (start coordinates), `IDENTIFIER` (source), `ARROW`, and `IDENTIFIER` (target). Returns `StepNode`.
+Single-pass $O(N)$ character scanner with re-entrant state reset inside `tokenize(source)`:
+- Evaluates `//` comment lookahead strictly before single-character `/` (`SLASH`) emission so inline comments coexist cleanly with `$/month` and `M/month`.
+- `_scan_string()` captures `(start_line, start_column)` and reports unterminated strings at `\n`, `\r`, or EOF without consuming newlines.
+- `_scan_number()` scans integer and decimal literals, rejecting multi-dot or trailing-dot literals (`12.3.4`, `15.`) and stopping immediately before adjoined units (`15ms`, `50GB`, `64KB`, `10M/month`, `99.9%`).
+- Accumulates all `SLALexicalError`s into `SLAErrorCollection` and appends terminal `TokenType.EOF`.
 
 ---
 
-## 6. `sla_flow/semantic.py`
+## 6. `sla_flow/parser.py`
 
-Performs multi-pass static semantic analysis on the immutable AST in $O(V + E + F + S)$ time.
-
-### `SemanticAnalyzer`
-
-**Instance State:**
-- `components: dict[str, ComponentDefNode]`
-- `connections: dict[tuple[str, str], ConnectionDefNode]`
-- `flows: dict[str, FlowDefNode]`
-- `errors: list[SLASemanticError]`
-
-**Methods and Algorithms:**
-
-1. **`__init__(self) -> None`**: Initializes empty symbol tables and error list.
-2. **`analyze(self, ast: ArchitectureNode) -> ArchitectureNode`**:
-   - **Algorithm:** Clears all internal dictionaries and `self.errors` for re-entrancy. Executes `_register_components`, `_register_connections`, and `_register_and_validate_flows` sequentially. If `self.errors` is non-empty, raises `SLAErrorCollection(self.errors)`. Returns the unmodified `ast`.
-3. **`_register_components(self, components: list[ComponentDefNode]) -> None`**:
-   - **Algorithm:** For each component, validates `comp.latency >= 0` (recording an error if negative) and checks uniqueness in `self.components` (recording a duplicate error if already registered, otherwise storing `self.components[comp.name] = comp`).
-4. **`_register_connections(self, connections: list[ConnectionDefNode]) -> None`**:
-   - **Algorithm:** For each connection, validates `conn.latency >= 0`, checks that both `conn.source` and `conn.target` exist in `self.components`, and checks uniqueness of the directed key `(conn.source, conn.target)` in `self.connections`.
-5. **`_register_and_validate_flows(self, flows: list[FlowDefNode]) -> None`**:
-   - **Algorithm:** For each flow:
-     - Checks uniqueness of `flow.name` in `self.flows`.
-     - Validates `flow.contract.max_latency > 0` (reporting coordinates from `flow.contract.line`, `flow.contract.column`).
-     - For each step, independently checks `source_exists = step.source in self.components` and `target_exists = step.target in self.components`, logging missing-component errors as needed.
-     - **Cascading Error Suppression:** Only checks `(step.source, step.target) in self.connections` when `source_exists and target_exists` is `True`, preventing redundant missing-connection diagnostics when an endpoint is already undeclared.
+Predictive $O(M)$ LL(1) recursive-descent parser operating in fail-fast panic mode (`SLASyntaxError`):
+- `_consume(expected_type, expected_lexeme, error_message)` enforces exact token types and contextual lexemes (`latency`, `ms`, `GB`, `KB`, `M`, `traffic`).
+- `_parse_int()` rejects decimal lexemes on integer fields (`latency`, `storage`, `port`, `replicas`, `timeout`, `retries`, `payload`); `_parse_decimal()` parses exact finite `Decimal` values (`cost`, `Budget`, `availability`, `cache_hit`, `traffic`).
+- `_parse_node()` dispatches attribute parsers via `attr_handlers`, rejecting unknown, duplicate, or empty attribute sets.
+- `_parse_flow()` parses contracts (`SLA`, `Budget`, `Availability`) and optional `traffic`, followed by `StepNode`, `AsyncStepNode`, `CachedStepNode`, and `ParallelBlockNode` items (each supporting optional `{ ... }` `StepOpts` blocks).
 
 ---
 
-## 7. `sla_flow/engine.py`
+## 7. `sla_flow/semantic.py`
 
-Implements the domain simulation model, sequential latency calculation, SLA check, and bottleneck resolution in $O(V + E + F + S)$ time and space.
-
-### Domain Data Structures
-
-- **`TraceItemType(Enum)`**: `COMPONENT = "component"`, `CONNECTION = "connection"`.
-- **`TraceItem` (`@dataclass(frozen=True)`)**: `name: str`, `item_type: TraceItemType`, `latency: int`.
-- **`ExecutionResult` (`@dataclass(frozen=True)`)**: `flow_name: str`, `total_latency: int`, `max_allowed: int`, `is_sla_met: bool`, `bottleneck: TraceItem`, `trace: list[TraceItem]`.
-
-### `ExecutionEngine`
-
-**Instance State:**
-- `components: dict[str, ComponentDefNode]`
-- `connections: dict[tuple[str, str], ConnectionDefNode]`
-- `flows: dict[str, FlowDefNode]`
-
-**Methods and Algorithms:**
-
-1. **`__init__(self) -> None`**: Initializes empty context maps.
-2. **`evaluate(self, ast: ArchitectureNode, flow_name: str) -> ExecutionResult`**: Calls `_build_context(ast)` and returns `_execute_flow(flow_name)`.
-3. **`evaluate_all(self, ast: ArchitectureNode) -> list[ExecutionResult]`**: Calls `_build_context(ast)` and returns `[_execute_flow(flow.name) for flow in ast.flows]`, preserving declaration order.
-4. **`_build_context(self, ast: ArchitectureNode) -> None`**: Rebuilds `self.components`, `self.connections`, and `self.flows` via dictionary comprehensions for $O(1)$ lookups and full re-entrancy.
-5. **`_execute_flow(self, flow_name: str) -> ExecutionResult`**:
-   - **Algorithm:**
-     1. Guards that `flow_name` exists in `self.flows` and `flow.steps` is non-empty, raising `SLAExecutionError` otherwise.
-     2. Initializes `total_latency` with `initial_latency = _get_component_latency(flow.steps[0].source)` and seeds `trace` with the initial `TraceItemType.COMPONENT` entry.
-     3. Iterates through every `step` in `flow.steps`: adds `_get_connection_latency(step.source, step.target)` and appends a `TraceItemType.CONNECTION` entry (`"{source} -> {target}"`), then adds `_get_component_latency(step.target)` and appends a `TraceItemType.COMPONENT` entry (`target`).
-     4. Computes `is_sla_met = total_latency <= flow.contract.max_latency`.
-     5. Resolves `bottleneck = max(trace, key=lambda item: item.latency)`.
-     6. Returns the frozen `ExecutionResult`.
-6. **`_get_component_latency(self, component_name: str) -> int`**: Defensive lookup returning component latency or raising `SLAExecutionError` if absent.
-7. **`_get_connection_latency(self, source: str, target: str) -> int`**: Defensive lookup returning connection latency or raising `SLAExecutionError` if absent.
+Multi-pass $O(C + N + E + F + S)$ static validator returning the unmodified AST or raising `SLAErrorCollection`:
+- Registers `components` and `nodes` into a unified `self.symbols` namespace (exposing `@property def components` for v1 compatibility) and differentiates duplicate-component, duplicate-node, and cross-type collision diagnostics.
+- Enforces node completeness (`(provider AND service) OR cost_override`) and skips `catalog.providers` lookup when `cost_override` is present.
+- Validates numeric domains (`port` in `1..65535`, `replicas >= 1`, `availability` in `(0, 100]`, `cache_hit` in `[0, 1]`, `timeout > 0`, `storage/latency/cost/traffic/retries/payload >= 0`, `parallel` $\ge 2$ branches).
+- Validates endpoints and connections (supporting both `(A, C)` cache-aside and `(B, C)` read-through origin links on `CachedStepNode`) with cascading error suppression when endpoints are undeclared.
 
 ---
 
-## 8. `sla_flow/pipeline.py`
+## 8. `sla_flow/cost_engine.py`
 
-Orchestrator facade decoupling the multi-stage processing chain from CLI I/O.
-
-### `SLAFlowPipeline`
-
-- **`__init__(self) -> None`**: Instantiates `Lexer`, `Parser`, `SemanticAnalyzer`, and `ExecutionEngine`.
-- **`run_source(self, source: str, flow_name: str | None = None) -> list[ExecutionResult]`**:
-  - **Algorithm:** Executes `lexer.tokenize(source)` → `parser.parse(tokens)` → `analyzer.analyze(ast)`. If `flow_name is not None`, returns `[engine.evaluate(validated_ast, flow_name)]`; otherwise returns `engine.evaluate_all(validated_ast)`.
-- **`run_file(self, file_path: Path, flow_name: str | None = None) -> list[ExecutionResult]`**:
-  - **Algorithm:** Reads `file_path.read_text(encoding="utf-8")` with explicit UTF-8 encoding and delegates to `run_source(...)`.
+- **`CostBreakdownItem` & `CostResult` (`@dataclass(frozen=True)`):** Quantizes every monetary line item to `Decimal("0.01")` (`ROUND_HALF_UP`) so BOM rows sum identically to `total_monthly_cost`. Exposes `@property` `total_request_cost` and `total_egress_cost` on `CostResult`.
+- **`CostEngine.calculate(ast)`:**
+  - Scales provisioned base and storage costs by `node.replicas`.
+  - `_accumulate_traffic_costs(ast)` traverses all flows (including parallel branches) to compute per-node monthly request millions (scaling cached origin requests by $1 - h$) and SI network egress costs (`Decimal(payload_kb) * traffic_m * scale * egress_cost_per_gb`).
 
 ---
 
-## 9. `sla_flow/cli.py` and `sla_flow/__main__.py`
+## 9. `sla_flow/engine.py`
 
-Provides the command-line interface, terminal formatting, stream separation, and process exit codes.
-
-### `ExitCode(IntEnum)`
-- `PASS = 0`
-- `SLA_VIOLATION = 1`
-- `ERROR = 2`
-
-### `ReportFormatter`
-- **`PREFIX_MAP`**: Dispatch dictionary mapping `SLALexicalError`, `SLASyntaxError`, `SLASemanticError`, and `SLAExecutionError` to `[LEXICAL ERROR]`, `[SYNTAX ERROR]`, `[SEMANTIC ERROR]`, and `[EXECUTION ERROR]`.
-- **`format_flow_result(self, result: ExecutionResult) -> str`**:
-  - **Algorithm:** Builds a 60-character header, formats `PASS` or `FAIL` status (including exact excess `total_latency - max_allowed` on violation), formats the bottleneck line, computes dynamic column padding widths (`max_name_len`, `max_lat_width`, `max_cum_width`), and iterates over `result.trace` accumulating a running `cumulative` latency total per step.
-- **`format_report(self, results: list[ExecutionResult]) -> str`**: Returns `"No flows declared in architecture."` if `results` is empty; otherwise joins individual flow reports with blank lines.
-- **`format_error(self, error: SLAFlowException) -> str`**: If `error` is an `SLAErrorCollection`, maps each nested error through `PREFIX_MAP.get(type(sub_err), "[ERROR]")` and joins with newlines; otherwise prefixes the single error with polymorphic fallback `"[ERROR]"`.
-- **`format_file_error(self, file_path: Path, error: Exception) -> str`**: Formats `"[FILE ERROR] Cannot read '{file_path}': {error}"`.
-
-### CLI Functions and Entrypoint
-
-- **`build_parser() -> argparse.ArgumentParser`**: Configures `sla-flow` with a required subparser (`analyze`), positional `file: Path`, and optional `-f`/`--flow: str`.
-- **`handle_analyze(args, pipeline, formatter) -> int`**:
-  - **Algorithm:** Invokes `pipeline.run_file(args.file, flow_name=args.flow)`. Catches `SLAFlowException` (formatted via `format_error`) and `(OSError, UnicodeDecodeError)` (formatted via `format_file_error`), writing diagnostics strictly to `sys.stderr` and returning `int(ExitCode.ERROR)`. On success, writes `format_report(results)` to `sys.stdout` and returns `int(ExitCode.PASS)` if `not results or all(r.is_sla_met for r in results)`, else `int(ExitCode.SLA_VIOLATION)`.
-- **`main(argv: list[str] | None = None) -> int`**: Parses `argv`, instantiates `SLAFlowPipeline` and `ReportFormatter`, dispatches `args.command` via `command_handlers`, and returns an integer exit code without terminating the process directly.
-- **`sla_flow/__main__.py`**: Executes `raise SystemExit(main())` when invoked via `python -m sla_flow`.
+- **`ExecutionEngine`:** Indexes `symbols`, `connections`, and `flows` in $O(1)$ lookup maps inside `_build_context(ast)` and calculates `cost_result` once per `evaluate()` / `evaluate_all()` call.
+- **`_evaluate_flow_items(flow, percentile)`:** Evaluates both `P50` and `P95` snapshots:
+  - Seeds trace with $C_{\text{initial}}$ (guaranteeing non-empty trace even on pure-async flows).
+  - Evaluates `ParallelBlockNode` by selecting `critical_branch = max(branch_snaps, key=lambda s: s.eff_latency)`, extending `trace` exclusively from `critical_branch` for strict critical-path bottleneck isolation while unioning `active_nodes`/`active_edges` across all branches.
+  - Evaluates `CachedStepNode` enforcing `net_weighted = min(delta_miss, round((1-h)*origin_net))` and `origin_weighted = delta_miss - net_weighted` for exact trace-sum parity, alongside cold-miss ($h = 0$) latency.
+  - Excludes `AsyncStepNode` from synchronous latency and `sync_nodes` while accumulating `async_lag_ms`.
+- **`_compute_composite_availability(sync_nodes)`:** Evaluates $\prod (1 - (1 - a_n)^r)$ over deduplicated synchronous nodes and computes monthly downtime minutes (`43200 * (1 - A_flow)`).
 
 ---
 
-## 10. Automated Verification Suite (`tests/`)
+## 10. `sla_flow/linter.py`
 
-The project includes **57 automated `pytest` tests** across 8 test modules with 100% pass rate:
+- **`LintSeverity(Enum)`**, **`LintFinding` (`@dataclass(frozen=True)`):** Deterministically sorted by `(SEVERITY_RANK, rule_id, line, column, target)`.
+- **`ArchitectureLinter.lint(ast, cost_result, execution_results)`:** Executes 6 focused helper passes (`_check_orphaned_paid_resources`, `_check_single_points_of_failure`, `_check_sensitive_port_exposure`, `_check_timeout_inversions`, `_check_multihop_cross_region`, `_check_high_traffic_uncached_db`), flattening parallel branches via `_iter_simple_steps()`, guarding `ARCH-004` pairwise checks on `upstream.target == downstream.source`, and restricting `ARCH-002` to non-managed `NodeDefNode` instances.
 
-| Test Module | Tests | Verified Behavior |
-| :--- | :---: | :--- |
-| `tests/test_tokens.py` | 3 | Token instantiation, `FrozenInstanceError` immutability, complete `TokenType` vocabulary coverage |
-| `tests/test_exceptions.py` | 4 | Coordinate formatting, `BaseException.args` population, unified `SLAFlowException` hierarchy, `SLAErrorCollection` raising and formatting |
-| `tests/test_ast_nodes.py` | 4 | AST node instantiation, `frozen=True` immutability, `kw_only=True` enforcement, nested `ArchitectureNode` composition |
-| `tests/test_lexer.py` | 8 | Empty input, full component tokenization with exact start columns, `15ms` splitting, CRLF/comment handling, arrows, keyword case sensitivity (`SLA`/`max`), underscores in identifiers, multi-error accumulation, re-entrancy |
-| `tests/test_parser.py` | 7 | Full valid architecture parsing with coordinate checks, empty input root node, invalid attribute/unit lexeme rejection, empty flow rejection, unclosed brace detection, invalid root token rejection |
-| `tests/test_semantic.py` | 6 | Valid AST pass-through, duplicate component/connection/flow rejection, negative latency and non-positive SLA domain enforcement, undeclared endpoints/connections, cascading error suppression, re-entrancy |
-| `tests/test_engine.py` | 12 | Canonical `checkout.slaf` exact 127ms/7-item trace/`OrderService` bottleneck, single-step flow, zero-latency elements, exact SLA boundary (`==`), SLA violation, connection bottleneck attribution, multi-flow `evaluate_all`, missing flow error, empty steps guard, unvalidated AST guard, result immutability, re-entrancy |
-| `tests/test_cli.py` | 13 | Pipeline `run_source`/`run_file`, PASS/FAIL report formatting, error prefix dispatch and fallback, CLI exit codes `0`/`1`/`2`, `stdout`/`stderr` isolation, `--flow` filtering, empty-flow notice, parametrized lexical/syntax/semantic CLI errors, missing/binary file errors, isolated subprocess execution of `python -m sla_flow analyze examples/checkout.slaf` |
+---
+
+## 11. `sla_flow/comparator.py`
+
+- **`DiffStatus(Enum)`**, **`NodeCostDiff`**, **`FlowComparisonItem`**, **`ComparisonReport`:** Immutable diff models capturing $\Delta = \text{Candidate} - \text{Baseline}$ across total cost, itemized BOM, active/`p50`/`p95`/cold-miss latencies, availability/downtime, bottleneck shifts, compliance shifts, and critical/warning audit counts.
+- **`ArchitectureComparator.compare(baseline_bundle, candidate_bundle)`:** Performs $O(N_B + N_C + F_B + F_C)$ hash-map set unions, marking flows `UNCHANGED` only when all metrics, compliance flags, and full `TraceItem` bottlenecks match identically.
+
+---
+
+## 12. `sla_flow/exporters.py`
+
+- **`ExportFormat(Enum)`**, **`ExportArtifact` (`@dataclass(frozen=True)`):** Dispatch-driven `ArchitectureExporter.export(bundle, format)` supporting:
+  - `_export_adr()`: Markdown ADR with double-quoted Mermaid `flowchart LR`, dashed async edges (`-.->`), bottleneck `classDef`, scorecard, BOM, and audit findings.
+  - `_export_compose()`: Starter Docker Compose v2 with smart image inference, ports, replicas, self-loop-excluded `depends_on`, and `services: {}` empty guard.
+  - `_export_prometheus()`: Prometheus SLO rules using `_format_decimal_clean()` (`format(value.normalize(), "f")`) for exact `0.12`/`0.15`/`0.001` thresholds.
+  - `_export_terraform()`: Starter `main.tf` across all 29 AWS/Azure/GCP services via `TERRAFORM_RESOURCE_MAP`, dynamic provider blocks, snake_case sanitization (`_to_tf_ident`), and mandatory disclaimer banner.
+  - `_export_k8s()`: Starter multi-document `Deployment` + `Service` manifests with RFC-1123 DNS sanitization (`_to_kebab`) and mandatory disclaimer banner.
+
+---
+
+## 13. `sla_flow/graph.py` & `sla_flow/pipeline.py`
+
+- **`GraphSerializer` (`graph.py`):** Maps validated AST, `CostResult`, and optional active `ExecutionResult` into React Flow `nodes` (`icon`, `port`, `replicas`, `availability_pct`, `monthly_cost`, `latency_p50`, `latency_p95`, `is_active_in_flow`, `is_bottleneck`) and `edges` (`network`, `latency_ms`, `animated`, `is_async`, `is_cached`, `is_bottleneck`), stripping `" [miss]"` suffixes for accurate bottleneck mapping.
+- **`SLAFlowPipeline` & `AnalysisBundle` (`pipeline.py`):** Facade executing `Lexer` $\to$ `Parser` $\to$ `SemanticAnalyzer` $\to$ `CostEngine` $\to$ `ExecutionEngine` $\to$ `ArchitectureLinter`, exposing `analyze_source()`, `analyze_file()`, and legacy `run_source()`/`run_file()`.
+
+---
+
+## 14. `sla_flow/cli.py` & `sla_flow/__main__.py`
+
+- **`ExitCode(IntEnum)`:** `PASS = 0`, `SLA_VIOLATION = 1`, `ERROR = 2`.
+- **`ReportFormatter`:** Pure presentation helpers (`format_flow_result`, `format_bom`, `format_findings`, `format_report`, `format_json_report`, `format_comparison_report`, `format_comparison_json`, `format_error`, `format_file_error`).
+- **Command Dispatch (`main`):** Dispatches `analyze` (`handle_analyze`), `compare` (`handle_compare`), and `export` (`handle_export`, with guarded `OSError` output writes) via `command_handlers`, returning integer exit codes without terminating the process directly.
+
+---
+
+## 15. `api/schemas.py` & `api/main.py`
+
+- **`api/schemas.py`:** Strict Pydantic v2 contracts for `/api/health`, `/api/catalog`, `/api/analyze`, `/api/compare`, `/api/export`, and 422 `ErrorResponse` (`diagnostics[]` with `stage`, `line`, `column`, `message`).
+- **`api/main.py`:** `create_app(catalog)` factory loading an immutable `CloudCatalog` once, configuring `CORSMiddleware`, and exposing synchronous route handlers (`def`) offloaded to FastAPI's worker threadpool with fresh per-request `SLAFlowPipeline`, `GraphSerializer`, and `ArchitectureExporter` instances.
+
+---
+
+## 16. Visual Studio Frontend (`frontend/src/`)
+
+- **`utils/slafPatcher.ts`:** Non-destructive, balanced-brace source patcher supporting comment-preserving `insertNode`, `updateNodeAttribute`, sub-string-safe `renameNode`, `deleteNodeCascade` (with automatic zero-step flow pruning), `insertConnection`, `deleteConnection`, and `insertFlow`.
+- **`utils/slafLanguage.ts`:** Custom Monaco Monarch highlighter and catalog-aware autocomplete for all v1/v2/v3 keywords, attributes, units, providers, services, and network profiles.
+- **`utils/dagreLayout.ts`:** Client-side `LR`/`TB` hierarchical auto-layout with center-to-top-left coordinate translation, async/cached/bottleneck edge styling, and node/edge audit badge attachment.
+- **Interactive Components:** `DslEditor.tsx` (Monaco + smart brace-balanced auto/manual compile + diagnostic hints), `ArchitectureCanvas.tsx` (React Flow + drag-and-drop palette + hybrid manual positions), `CloudNode.tsx` & `CloudIcons.tsx` (29 cloud service icons, `:port`, `×replicas`, `⚠` audit pills, pulsing bottleneck ring), `ConnectionModal.tsx`, `PropertyInspector.tsx`, `FlowBuilderModal.tsx`, `MetricsDashboard.tsx` (SLA/Budget/Availability gauges, Cold-Miss, Async Lag, Trace, BOM, Architecture Audit), `ComparePanel.tsx` ("Pin as Baseline" live diffing), and `ExportModal.tsx` (5-tab live artifact preview, copy, and download).
+
+---
+
+## 17. Automated Verification Suite & CI/CD
+
+| Suite / Artifact | Scope |
+| :--- | :--- |
+| `tests/test_tokens.py`, `test_exceptions.py`, `test_ast_nodes.py` | Core immutability, vocabulary, keyword-only constructors, unified exception hierarchy |
+| `tests/test_catalog.py` | All 29 AWS/Azure/GCP services, 6 networks, exact `Decimal` precision, round-trip safety, bounds rejection |
+| `tests/test_lexer.py`, `test_parser.py`, `test_semantic.py` | Full v1/v2/v3 scanning, LL(1) parsing, catalog validation, SaaS bypass, cascading error suppression |
+| `tests/test_cost_engine.py`, `test_engine.py` | Replica/request/SI egress FinOps, parallel critical-path isolation, cache trace-sum parity, async isolation, composite availability |
+| `tests/test_linter.py` | All 6 rules (`ARCH-001`–`ARCH-006`), hub-and-spoke non-inversion, managed/legacy SPOF exclusions, parallel traversal, deterministic sorting |
+| `tests/test_comparator.py`, `test_exporters.py` | Baseline vs. candidate diffs, bottleneck/compliance shifts, all 5 export formats, IaC disclaimers, exact Prometheus `Decimal` thresholds, GitHub workflow validation |
+| `tests/test_graph.py`, `test_cli.py`, `test_api.py` | React Flow serialization, CLI `analyze`/`compare`/`export` exit codes & JSON, FastAPI `TestClient` 200/422 & CORS coverage |
+| `tests/test_e2e_fullstack.py` | Live ephemeral Uvicorn TCP subprocess E2E across `/health`, `/catalog`, `/analyze`, `/compare`, `/export`, and container/CI artifact invariants |
+| `frontend/tests/slafPatcher.test.ts` | 11 Vitest unit tests verifying balanced-brace patching, rename safety, and cascading deletion |
+| `scripts/verify_docker.sh` & `.github/workflows/archsim-check.yml` | 7-step containerized Nginx-to-FastAPI smoke script & PR gate workflow publishing ADRs + What-If diffs |
